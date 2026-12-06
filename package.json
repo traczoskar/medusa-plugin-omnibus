@@ -2,7 +2,7 @@
   "name": "medusa-plugin-omnibus",
   "version": "0.0.0",
   "description": "EU Omnibus Directive price history for Medusa v2: records every price change and serves the lowest price from the 30 days before a reduction.",
-  "author": "Oskar Tracz (https://github.com/traczoskar)",
+  "author": "Oskar Tracz <contact@traczoskar.dev> (https://github.com/traczoskar)",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -45,8 +45,8 @@
     "lint": "medusa lint",
     "typecheck": "tsc --noEmit",
     "test:unit": "TEST_TYPE=unit jest --runInBand",
-    "test:module": "TEST_TYPE=integration:modules jest --runInBand --forceExit --passWithNoTests",
-    "test:integration": "TEST_TYPE=integration:http jest --runInBand --forceExit --passWithNoTests",
+    "test:module": "TEST_TYPE=integration:modules NODE_OPTIONS=--experimental-vm-modules jest --runInBand --forceExit --passWithNoTests",
+    "test:integration": "TEST_TYPE=integration:http NODE_OPTIONS=--experimental-vm-modules jest --runInBand --forceExit --passWithNoTests",
     "prepublishOnly": "medusa plugin:build"
   },
   "devDependencies": {

@@ -24,4 +24,5 @@ module.exports = {
   moduleFileExtensions: ["js", "ts", "json"],
   modulePathIgnorePatterns: ["<rootDir>/.medusa/", "<rootDir>/dist/"],
   testMatch: testMatchByType[process.env.TEST_TYPE] ?? testMatchByType.unit,
+  setupFiles: ["<rootDir>/integration-tests/setup.js"],
 }
