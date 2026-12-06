@@ -1,0 +1,50 @@
+# Contributor guide
+
+Medusa v2 plugin that records unit-price history and serves the EU Omnibus
+reference price. Behaviour is defined in `SPEC.md`; read it before changing
+any rule.
+
+## Commands
+
+```bash
+yarn install
+docker compose up -d     # Postgres 17 on localhost:5433
+yarn test:unit           # pure logic, no database
+yarn test:module         # module tests against Postgres
+yarn test:integration    # HTTP tests against a Medusa instance
+yarn typecheck
+yarn lint
+yarn build               # medusa plugin:build into .medusa/server
+```
+
+Node `>= 22.22.0` (`.nvmrc`), Yarn 4.
+
+## Layout
+
+- `src/lib/`: pure functions. No imports from `@medusajs/*`, no I/O, no
+  `new Date()` without an argument. Every function that needs the current
+  time takes `now`.
+- `src/modules/omnibus/`: the history table and its service.
+- `src/workflows/`, `src/subscribers/`, `src/jobs/`, `src/api/`,
+  `src/migration-scripts/`: Medusa wiring.
+- `unit-tests/`, `integration-tests/`: tests. Never put tests under
+  `src/**/__tests__`: the plugin build would ship them in the npm package.
+
+## Rules
+
+- Never write to the Pricing module. The plugin only reads prices.
+- Plugin options reach only the module. Everything else reads them with
+  `container.resolve(OMNIBUS_MODULE).getOptions()`.
+- Subscribe to workflow events only (`product.*`, `product-variant.*`,
+  `price-list.*`). Pricing module events are internal and may change.
+- A module service does not use Query. Cross-module reads happen in
+  workflow steps, routes, subscribers, jobs and scripts.
+- History writes for one variant run in one transaction under
+  `pg_advisory_xact_lock`, with writes ordered by variant id.
+- A new rule needs a scenario in `SPEC.md` and a test.
+
+## Style
+
+- Conventional Commits for commit messages and PR titles.
+- Use the ASCII hyphen-minus `-` in text. No typographic dashes.
+- Keep changes small and focused.
