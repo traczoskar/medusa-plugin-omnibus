@@ -1,0 +1,78 @@
+{
+  "name": "medusa-plugin-omnibus",
+  "version": "0.0.0",
+  "description": "EU Omnibus Directive price history for Medusa v2: records every price change and serves the lowest price from the 30 days before a reduction.",
+  "author": "Oskar Tracz (https://github.com/traczoskar)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/traczoskar/medusa-plugin-omnibus.git"
+  },
+  "homepage": "https://github.com/traczoskar/medusa-plugin-omnibus#readme",
+  "bugs": {
+    "url": "https://github.com/traczoskar/medusa-plugin-omnibus/issues"
+  },
+  "files": [
+    ".medusa/server"
+  ],
+  "exports": {
+    "./package.json": "./package.json",
+    "./workflows": "./.medusa/server/src/workflows/index.js",
+    "./.medusa/server/src/modules/*": "./.medusa/server/src/modules/*/index.js",
+    "./modules/*": "./.medusa/server/src/modules/*/index.js",
+    "./*": "./.medusa/server/src/*.js",
+    "./admin": {
+      "import": "./.medusa/server/src/admin/index.mjs",
+      "require": "./.medusa/server/src/admin/index.js",
+      "default": "./.medusa/server/src/admin/index.js"
+    }
+  },
+  "keywords": [
+    "medusa",
+    "medusa-v2",
+    "medusa-plugin",
+    "medusa-plugin-integration",
+    "medusa-plugin-other",
+    "omnibus",
+    "omnibus-directive",
+    "price-history",
+    "lowest-price",
+    "eu"
+  ],
+  "scripts": {
+    "build": "medusa plugin:build",
+    "dev": "medusa plugin:develop",
+    "lint": "medusa lint",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "TEST_TYPE=unit jest --runInBand",
+    "test:module": "TEST_TYPE=integration:modules jest --runInBand --forceExit --passWithNoTests",
+    "test:integration": "TEST_TYPE=integration:http jest --runInBand --forceExit --passWithNoTests",
+    "prepublishOnly": "medusa plugin:build"
+  },
+  "devDependencies": {
+    "@medusajs/cli": "2.23.2",
+    "@medusajs/eslint-plugin": "2.23.2",
+    "@medusajs/framework": "2.23.2",
+    "@medusajs/medusa": "2.23.2",
+    "@medusajs/test-utils": "2.23.2",
+    "@swc/core": "^1.7.28",
+    "@swc/jest": "^0.2.39",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.0.0",
+    "eslint": "^9.0.0",
+    "fast-check": "^4.11.0",
+    "jest": "^30.5.2",
+    "jiti": "^2.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.6.2",
+    "yalc": "^1.0.0-pre.53"
+  },
+  "peerDependencies": {
+    "@medusajs/framework": "^2.23.0",
+    "@medusajs/medusa": "^2.23.0"
+  },
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "packageManager": "yarn@4.12.0"
+}
