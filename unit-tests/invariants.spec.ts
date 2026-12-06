@@ -1,12 +1,9 @@
 import fc from "fast-check"
 
-import {
-  planKeyClose,
-  planKeyWrite,
-  type KeyRow,
-  type KeyWritePlan,
-} from "../src/lib/transition"
-import type { HistoryPoint } from "../src/lib/types"
+import { planKey, type HistoryChanges } from "../src/lib/plan"
+import type { DesiredRow, StoredRow } from "../src/lib/scopes"
+import { effectiveAmount } from "../src/lib/timeline"
+import type { HistoryPoint, HistorySource } from "../src/lib/types"
 import { omnibusWindow, resolveOmnibusReference } from "../src/lib/window"
 import { WARSAW } from "./helpers"
 
@@ -14,114 +11,138 @@ const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
 const T0 = Date.UTC(2026, 2, 1)
 
-type Op =
-  | {
-      kind: "write"
-      advanceH: number
-      amount: number
-      fromOffsetH: number
-      durationH: number | null
-    }
-  | { kind: "close"; advanceH: number }
+type Sync = {
+  advanceH: number
+  target: { amount: number; source: HistorySource; fromOffsetH: number | null; durationH: number | null } | null
+}
 
-const opArb: fc.Arbitrary<Op> = fc.oneof(
-  {
-    weight: 4,
-    arbitrary: fc.record({
-      kind: fc.constant("write" as const),
-      advanceH: fc.integer({ min: 0, max: 48 }),
+const syncArb: fc.Arbitrary<Sync> = fc.record({
+  advanceH: fc.integer({ min: 0, max: 48 }),
+  target: fc.option(
+    fc.record({
       amount: fc.constantFrom(10, 10.001, 20, 30),
-      fromOffsetH: fc.integer({ min: -72, max: 72 }),
+      source: fc.constantFrom("sale" as const, "override" as const),
+      fromOffsetH: fc.option(fc.integer({ min: -72, max: 72 }), { nil: null }),
       durationH: fc.option(fc.integer({ min: 1, max: 96 }), { nil: null }),
     }),
-  },
-  {
-    weight: 1,
-    arbitrary: fc.record({
-      kind: fc.constant("close" as const),
-      advanceH: fc.integer({ min: 0, max: 48 }),
-    }),
-  }
-)
-
-function applyPlan(rows: KeyRow[], plan: KeyWritePlan, newId: string): KeyRow[] {
-  const deleted = new Set(plan.deleteIds)
-  const next = rows
-    .filter((row) => !deleted.has(row.id))
-    .map((row) => ({ ...row }))
-  for (const close of plan.closes) {
-    const target = next.find((row) => row.id === close.id)
-    if (target) target.valid_to = close.valid_to
-  }
-  if (plan.update) {
-    const target = next.find((row) => row.id === plan.update?.id)
-    if (target) target.valid_to = plan.update.valid_to
-  }
-  if (plan.insert) next.push({ id: newId, ...plan.insert })
-  return next
-}
+    { nil: null, freq: 4 }
+  ),
+})
 
 function end(row: { valid_to: Date | null }): number {
   return row.valid_to ? row.valid_to.getTime() : Number.POSITIVE_INFINITY
 }
 
-function run(ops: Op[]): KeyRow[] {
-  let rows: KeyRow[] = []
-  let now = T0
-  ops.forEach((op, index) => {
-    now += op.advanceH * HOUR
-    if (op.kind === "close") {
-      rows = applyPlan(
-        rows,
-        { deleteIds: [], closes: planKeyClose({ rows, at: new Date(now) }), update: null, insert: null },
-        `row_${index}`
-      )
-      return
-    }
-    const from = now + op.fromOffsetH * HOUR
-    const plan = planKeyWrite({
-      rows,
-      write: {
-        amount: op.amount,
-        valid_from: new Date(from),
-        valid_to: op.durationH === null ? null : new Date(from + op.durationH * HOUR),
-      },
-      now: new Date(now),
-      currencyCode: "eur",
-    })
-    rows = applyPlan(rows, plan, `row_${index}`)
-  })
-  return rows
+function apply(rows: StoredRow[], changes: HistoryChanges, nextId: () => string): StoredRow[] {
+  const dropped = new Set(changes.drop)
+  const next = rows.filter((row) => !dropped.has(row.id)).map((row) => ({ ...row }))
+  for (const change of [...changes.end, ...changes.extend]) {
+    const row = next.find((candidate) => candidate.id === change.id)
+    if (row) row.valid_to = change.valid_to
+  }
+  for (const row of changes.create) next.push({ ...row, id: nextId() })
+  return next
 }
+
+function desiredOf(target: NonNullable<Sync["target"]>, now: number): DesiredRow {
+  const from = target.fromOffsetH === null ? null : now + target.fromOffsetH * HOUR
+  const start = from ?? now
+  return {
+    variant_id: "variant_1",
+    currency_code: "eur",
+    price_list_id: "pl_1",
+    product_id: "prod_1",
+    price_set_id: "pset_1",
+    source: target.source,
+    amount: target.amount,
+    valid_from: from === null ? null : new Date(from),
+    valid_to: target.durationH === null ? null : new Date(start + target.durationH * HOUR),
+  }
+}
+
+/** Runs the syncs and checks every step with `check`. */
+function run(
+  syncs: Sync[],
+  check: (state: { before: StoredRow[]; after: StoredRow[]; now: number; desired: DesiredRow | null }) => void
+): void {
+  let rows: StoredRow[] = []
+  let now = T0
+  let id = 0
+  for (const sync of syncs) {
+    now += sync.advanceH * HOUR
+    const desired = sync.target ? desiredOf(sync.target, now) : null
+    const changes = planKey({ rows, desired, now: new Date(now), currencyCode: "eur" })
+    const after = apply(rows, changes, () => `row_${(id += 1)}`)
+    check({ before: rows, after, now, desired })
+    rows = after
+  }
+}
+
+const syncsArb = fc.array(syncArb, { maxLength: 40 })
 
 describe("history invariants", () => {
   it("N1: one key never has more than one open row", () => {
     fc.assert(
-      fc.property(fc.array(opArb, { maxLength: 40 }), (ops) => {
-        const open = run(ops).filter((row) => row.valid_to === null)
-        expect(open.length).toBeLessThanOrEqual(1)
-      }),
+      fc.property(syncsArb, (syncs) =>
+        run(syncs, ({ after }) => {
+          expect(after.filter((row) => row.valid_to === null).length).toBeLessThanOrEqual(1)
+        })
+      ),
       { numRuns: 500 }
     )
   })
 
-  it("N2: intervals of one key never overlap and never run backwards", () => {
+  it("N2: rows never overlap and every row lasts a positive time", () => {
     fc.assert(
-      fc.property(fc.array(opArb, { maxLength: 40 }), (ops) => {
-        const rows = run(ops)
-        for (const row of rows) {
-          expect(end(row)).toBeGreaterThanOrEqual(row.valid_from.getTime())
-        }
-        for (let i = 0; i < rows.length; i += 1) {
-          for (let j = i + 1; j < rows.length; j += 1) {
-            const left = rows[i]!
-            const right = rows[j]!
-            const start = Math.max(left.valid_from.getTime(), right.valid_from.getTime())
-            const finish = Math.min(end(left), end(right))
-            expect(start < finish).toBe(false)
+      fc.property(syncsArb, (syncs) =>
+        run(syncs, ({ after }) => {
+          for (const row of after) expect(end(row)).toBeGreaterThan(row.valid_from.getTime())
+          for (let i = 0; i < after.length; i += 1) {
+            for (let j = i + 1; j < after.length; j += 1) {
+              const left = after[i]!
+              const right = after[j]!
+              const start = Math.max(left.valid_from.getTime(), right.valid_from.getTime())
+              expect(start < Math.min(end(left), end(right))).toBe(false)
+            }
           }
-        }
-      }),
+        })
+      ),
+      { numRuns: 500 }
+    )
+  })
+
+  it("N4: after a sync, the key holds exactly the desired price from now on", () => {
+    fc.assert(
+      fc.property(syncsArb, (syncs) =>
+        run(syncs, ({ after, now, desired }) => {
+          const from = desired ? Math.max(desired.valid_from?.getTime() ?? now, now) : null
+          const to = desired?.valid_to?.getTime() ?? Number.POSITIVE_INFINITY
+          const probes = [now, now + HOUR, now + 30 * HOUR, now + 200 * HOUR]
+          if (from !== null) probes.push(from, from + 1, to - 1, to)
+          for (const time of probes.filter((probe) => probe >= now && Number.isFinite(probe))) {
+            const covering = after.filter((row) => row.valid_from.getTime() <= time && end(row) > time)
+            const wanted = desired !== null && from !== null && from < to && time >= from && time < to
+            expect(covering).toHaveLength(wanted ? 1 : 0)
+            if (wanted) {
+              expect(covering[0]!.amount).toBeCloseTo(desired!.amount, 2)
+              expect(covering[0]!.source).toBe(desired!.source)
+            }
+          }
+        })
+      ),
+      { numRuns: 500 }
+    )
+  })
+
+  it("N5: rows that ended by the time of a sync never change", () => {
+    fc.assert(
+      fc.property(syncsArb, (syncs) =>
+        run(syncs, ({ before, after, now }) => {
+          for (const row of before.filter((candidate) => end(candidate) <= now)) {
+            expect(after.find((candidate) => candidate.id === row.id)).toEqual(row)
+          }
+        })
+      ),
       { numRuns: 500 }
     )
   })
@@ -132,7 +153,7 @@ const entryArb: fc.Arbitrary<HistoryPoint> = fc
     amount: fc.integer({ min: 1, max: 1000 }),
     fromOffsetH: fc.integer({ min: -120 * 24, max: 24 }),
     durationH: fc.option(fc.integer({ min: 1, max: 60 * 24 }), { nil: null }),
-    source: fc.constantFrom("base" as const, "price_list" as const),
+    source: fc.constantFrom("base" as const, "sale" as const, "override" as const),
   })
   .map(({ amount, fromOffsetH, durationH, source }) => {
     const from = T0 + 90 * DAY + fromOffsetH * HOUR
@@ -144,57 +165,56 @@ const entryArb: fc.Arbitrary<HistoryPoint> = fc
     }
   })
 
-const asOfArb = fc
-  .integer({ min: 0, max: 48 })
-  .map((offsetH) => new Date(T0 + 90 * DAY + offsetH * HOUR))
+const asOfArb = fc.integer({ min: 0, max: 48 }).map((offsetH) => new Date(T0 + 90 * DAY + offsetH * HOUR))
+
+/** Lowest effective price over the window, probing every instant where a price can change. */
+function bruteForceLowest(entries: HistoryPoint[], start: number, finish: number): number | null {
+  const instants = new Set([start])
+  for (const entry of entries) {
+    for (const time of [entry.valid_from.getTime(), entry.valid_to?.getTime()]) {
+      if (time !== undefined && time > start && time < finish) instants.add(time)
+    }
+  }
+  const amounts = [...instants].flatMap((time) => {
+    const amount = effectiveAmount(entries, new Date(time))
+    return amount === null ? [] : [amount]
+  })
+  return amounts.length === 0 ? null : Math.min(...amounts)
+}
 
 describe("reference invariants", () => {
-  it("N3: a 30d reference is the lowest amount of every interval touching the window", () => {
+  it("N3: a full_window reference is the lowest price customers paid in the window", () => {
     fc.assert(
       fc.property(fc.array(entryArb, { minLength: 1, maxLength: 12 }), asOfArb, (entries, asOf) => {
-        const reference = resolveOmnibusReference({
-          ...WARSAW,
-          entries,
-          asOf,
-          currentAmount: null,
-          currencyCode: "eur",
-        })
-        if (reference?.label !== "30d") return
+        const reference = resolveOmnibusReference({ ...WARSAW, entries, asOf, currencyCode: "eur" })
+        if (reference?.label !== "full_window") return
         const window = omnibusWindow(asOf, WARSAW)
-        const expected = Math.min(
-          ...entries
-            .filter(
-              (entry) =>
-                entry.valid_from.getTime() < window.end.getTime() &&
-                end(entry) > window.start.getTime()
-            )
-            .map((entry) => entry.amount)
+        expect(reference.amount).toBe(
+          bruteForceLowest(entries, window.start.getTime(), window.end.getTime())
         )
-        expect(reference.amount).toBe(expected)
       }),
       { numRuns: 1000 }
     )
   })
 
-  it("a price starting on the reduction day never changes a 30d reference", () => {
+  it("N3: a price starting on the reduction day never changes a full_window reference", () => {
     fc.assert(
       fc.property(
         fc.array(entryArb, { minLength: 1, maxLength: 12 }),
         asOfArb,
         fc.integer({ min: 0, max: 23 * 60 }),
         (entries, asOf, minutesIntoDay) => {
-          const input = { ...WARSAW, asOf, currentAmount: null, currencyCode: "eur" }
+          const input = { ...WARSAW, asOf, currencyCode: "eur" }
           const before = resolveOmnibusReference({ ...input, entries })
-          if (before?.label !== "30d") return
+          if (before?.label !== "full_window") return
           const dayStart = omnibusWindow(asOf, WARSAW).end.getTime()
           const sameDay: HistoryPoint = {
             amount: 0.5,
             valid_from: new Date(dayStart + minutesIntoDay * 60 * 1000),
             valid_to: null,
-            source: "price_list",
+            source: "override",
           }
-          const after = resolveOmnibusReference({ ...input, entries: [...entries, sameDay] })
-          expect(after).toEqual(before)
+          expect(resolveOmnibusReference({ ...input, entries: [...entries, sameDay] })).toEqual(before)
         }
       ),
       { numRuns: 1000 }

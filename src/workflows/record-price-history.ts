@@ -1,10 +1,9 @@
 import { createWorkflow, WorkflowResponse } from "@medusajs/framework/workflows-sdk"
 
-import { applyPriceHistoryStep } from "./steps/apply-price-history"
 import {
-  planPriceHistoryStep,
+  recordPriceHistoryStep,
   type RecordPriceHistoryInput,
-} from "./steps/plan-price-history"
+} from "./steps/record-price-history"
 
 export const recordPriceHistoryWorkflowId = "omnibus-record-price-history"
 
@@ -15,9 +14,7 @@ export const recordPriceHistoryWorkflowId = "omnibus-record-price-history"
 export const recordPriceHistoryWorkflow = createWorkflow(
   recordPriceHistoryWorkflowId,
   (input: RecordPriceHistoryInput) => {
-    const plan = planPriceHistoryStep(input)
-    const result = applyPriceHistoryStep(plan)
-    return new WorkflowResponse(result)
+    return new WorkflowResponse(recordPriceHistoryStep(input))
   }
 )
 

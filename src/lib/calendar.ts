@@ -98,21 +98,3 @@ export function toDate(value: unknown): Date | null {
   }
   return null
 }
-
-/**
- * Start of the reduction step a price list represents: `starts_at`, else the
- * moment the list was created, else `now`.
- *
- * When unsure, the earlier date wins. Recording a sale price too early can
- * only lower the reference (the shop understates its discount). Recording it
- * too late could hide a real earlier price and overstate the discount.
- */
-export function priceListStepStart(
-  list: {
-    starts_at?: string | Date | null
-    created_at?: string | Date | null
-  },
-  now: Date
-): Date {
-  return toDate(list.starts_at) ?? toDate(list.created_at) ?? now
-}

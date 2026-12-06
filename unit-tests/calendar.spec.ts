@@ -1,7 +1,6 @@
 import {
   addCalendarDays,
   assertTimeZone,
-  priceListStepStart,
   toDate,
   zonedDayStart,
 } from "../src/lib/calendar"
@@ -101,22 +100,5 @@ describe("toDate", () => {
     expect(toDate(new Date("nope"))).toBeNull()
     expect(toDate(null)).toBeNull()
     expect(toDate({})).toBeNull()
-  })
-})
-
-describe("priceListStepStart", () => {
-  const now = at("2026-03-10T12:00:00Z")
-
-  it("prefers starts_at, then created_at, then now", () => {
-    expect(
-      priceListStepStart(
-        { starts_at: "2026-03-01T00:00:00Z", created_at: "2026-02-01T00:00:00Z" },
-        now
-      )
-    ).toEqual(at("2026-03-01T00:00:00Z"))
-    expect(
-      priceListStepStart({ starts_at: null, created_at: "2026-02-01T00:00:00Z" }, now)
-    ).toEqual(at("2026-02-01T00:00:00Z"))
-    expect(priceListStepStart({}, now)).toEqual(now)
   })
 })

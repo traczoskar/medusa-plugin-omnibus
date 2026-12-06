@@ -1,3 +1,5 @@
+import type { CatalogPrice } from "../src/lib/prices"
+import type { DesiredRow, StoredRow } from "../src/lib/scopes"
 import type { HistoryPoint, HistorySource } from "../src/lib/types"
 import type { WindowSettings } from "../src/lib/window"
 
@@ -16,10 +18,55 @@ export function point(
   to: string | null = null,
   source: HistorySource = "base"
 ): HistoryPoint {
+  return { amount, valid_from: at(from), valid_to: to ? at(to) : null, source }
+}
+
+export function price(overrides: Partial<CatalogPrice> = {}): CatalogPrice {
   return {
+    amount: 100,
+    currency_code: "eur",
+    min_quantity: null,
+    price_list_id: null,
+    price_set_id: "pset_1",
+    rules_count: 0,
+    ...overrides,
+  }
+}
+
+/** A stored row of `variant_1` in EUR, base price unless `price_list_id` is set. */
+export function stored(
+  id: string,
+  amount: number,
+  from: string,
+  to: string | null = null,
+  overrides: Partial<StoredRow> = {}
+): StoredRow {
+  return {
+    id,
+    variant_id: "variant_1",
+    currency_code: "eur",
+    price_list_id: null,
+    ...point(amount, from, to, overrides.source ?? "base"),
+    ...overrides,
+  }
+}
+
+export function desired(
+  amount: number,
+  from: string | null = null,
+  to: string | null = null,
+  overrides: Partial<DesiredRow> = {}
+): DesiredRow {
+  return {
+    variant_id: "variant_1",
+    currency_code: "eur",
+    price_list_id: null,
+    product_id: "prod_1",
+    price_set_id: "pset_1",
+    source: "base",
     amount,
-    valid_from: at(from),
+    valid_from: from ? at(from) : null,
     valid_to: to ? at(to) : null,
-    source,
+    ...overrides,
   }
 }

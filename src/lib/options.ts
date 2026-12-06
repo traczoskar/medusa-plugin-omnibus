@@ -1,23 +1,20 @@
 import { assertTimeZone } from "./calendar"
-import { DEFAULT_TIME_ZONE, DEFAULT_WINDOW_DAYS, MIN_WINDOW_DAYS } from "./types"
-
-export const PRICE_LIST_TYPES = ["sale", "override"] as const
-
-export type PriceListType = (typeof PRICE_LIST_TYPES)[number]
+import { DEFAULT_WINDOW_DAYS, MIN_WINDOW_DAYS, PRICE_LIST_TYPES, type PriceListType } from "./types"
 
 const MAX_WINDOW_DAYS = 365
 
 export type OmnibusPluginOptions = {
+  /**
+   * IANA time zone of the store's calendar, for example `Europe/Berlin`.
+   * Required: the window is made of calendar days in this zone.
+   */
+  timeZone: string
   /** ISO 4217 codes to track. Default: the supported currencies of the store. */
   currencies?: string[]
-  /** IANA time zone of the store's calendar. Default: `Europe/Warsaw`. */
-  timeZone?: string
   /** Days in the reference window. At least 30. Default: 30. */
   windowDays?: number
   /** Price list types that count as public prices. Default: both. */
   priceListTypes?: PriceListType[]
-  /** Price lists with a rule on any of these attributes are skipped. */
-  excludedRuleAttributes?: string[]
   /** Run the daily reconciliation job. Default: true. */
   reconcile?: boolean
 }
@@ -27,14 +24,8 @@ export type ResolvedOmnibusOptions = {
   timeZone: string
   windowDays: number
   priceListTypes: PriceListType[]
-  excludedRuleAttributes: string[]
   reconcile: boolean
 }
-
-export const DEFAULT_EXCLUDED_RULE_ATTRIBUTES = [
-  "customer_group_id",
-  "sales_channel_id",
-]
 
 export class OmnibusOptionsError extends Error {
   constructor(readonly problems: string[]) {
@@ -62,10 +53,11 @@ function readCurrencies(value: unknown, problems: string[]): string[] | null {
 }
 
 function readTimeZone(value: unknown, problems: string[]): string {
-  if (value === undefined) return DEFAULT_TIME_ZONE
   if (typeof value !== "string" || value.length === 0) {
-    problems.push("timeZone must be an IANA time zone name")
-    return DEFAULT_TIME_ZONE
+    problems.push(
+      'timeZone is required: the IANA time zone of your store, for example "Europe/Berlin"'
+    )
+    return "UTC"
   }
   try {
     assertTimeZone(value)
@@ -110,18 +102,6 @@ function readPriceListTypes(
   return [...new Set(value)] as PriceListType[]
 }
 
-function readExcludedRuleAttributes(
-  value: unknown,
-  problems: string[]
-): string[] {
-  if (value === undefined) return [...DEFAULT_EXCLUDED_RULE_ATTRIBUTES]
-  if (!isStringArray(value)) {
-    problems.push("excludedRuleAttributes must be an array of strings")
-    return [...DEFAULT_EXCLUDED_RULE_ATTRIBUTES]
-  }
-  return [...new Set(value)]
-}
-
 function readReconcile(value: unknown, problems: string[]): boolean {
   if (value === undefined) return true
   if (typeof value !== "boolean") {
@@ -133,20 +113,18 @@ function readReconcile(value: unknown, problems: string[]): boolean {
 
 /** Applies defaults and reports every invalid option at once. */
 export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
-  if (input !== undefined && (input === null || typeof input !== "object")) {
-    throw new OmnibusOptionsError(["options must be an object"])
+  if (input === null || typeof input !== "object") {
+    throw new OmnibusOptionsError([
+      'options must be an object with at least a timeZone, for example { timeZone: "Europe/Berlin" }',
+    ])
   }
-  const raw = (input ?? {}) as Record<string, unknown>
+  const raw = input as Record<string, unknown>
   const problems: string[] = []
   const resolved: ResolvedOmnibusOptions = {
     currencies: readCurrencies(raw.currencies, problems),
     timeZone: readTimeZone(raw.timeZone, problems),
     windowDays: readWindowDays(raw.windowDays, problems),
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
-    excludedRuleAttributes: readExcludedRuleAttributes(
-      raw.excludedRuleAttributes,
-      problems
-    ),
     reconcile: readReconcile(raw.reconcile, problems),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)

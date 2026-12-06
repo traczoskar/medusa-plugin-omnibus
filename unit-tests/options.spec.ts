@@ -1,15 +1,19 @@
 import { OmnibusOptionsError, resolveOptions } from "../src/lib/options"
 
 describe("resolveOptions", () => {
-  it("applies defaults", () => {
-    expect(resolveOptions(undefined)).toEqual({
+  it("applies defaults around the required time zone", () => {
+    expect(resolveOptions({ timeZone: "Europe/Berlin" })).toEqual({
       currencies: null,
-      timeZone: "Europe/Warsaw",
+      timeZone: "Europe/Berlin",
       windowDays: 30,
       priceListTypes: ["sale", "override"],
-      excludedRuleAttributes: ["customer_group_id", "sales_channel_id"],
       reconcile: true,
     })
+  })
+
+  it("requires a time zone", () => {
+    expect(() => resolveOptions({})).toThrow(/timeZone is required/)
+    expect(() => resolveOptions(undefined)).toThrow(OmnibusOptionsError)
   })
 
   it("normalizes currencies and keeps valid values", () => {
@@ -19,7 +23,6 @@ describe("resolveOptions", () => {
         timeZone: "Europe/Berlin",
         windowDays: 60,
         priceListTypes: ["sale"],
-        excludedRuleAttributes: [],
         reconcile: false,
       })
     ).toEqual({
@@ -27,13 +30,12 @@ describe("resolveOptions", () => {
       timeZone: "Europe/Berlin",
       windowDays: 60,
       priceListTypes: ["sale"],
-      excludedRuleAttributes: [],
       reconcile: false,
     })
   })
 
   it("ignores keys it does not know", () => {
-    expect(() => resolveOptions({ somethingElse: true })).not.toThrow()
+    expect(() => resolveOptions({ timeZone: "UTC", somethingElse: true })).not.toThrow()
   })
 
   it("reports every invalid option at once", () => {
@@ -44,19 +46,18 @@ describe("resolveOptions", () => {
         timeZone: "Mars/Olympus",
         windowDays: 14,
         priceListTypes: ["clearance"],
-        excludedRuleAttributes: "customer_group_id",
         reconcile: "yes",
       })
     } catch (caught) {
       error = caught
     }
     expect(error).toBeInstanceOf(OmnibusOptionsError)
-    expect((error as OmnibusOptionsError).problems).toHaveLength(6)
+    expect((error as OmnibusOptionsError).problems).toHaveLength(5)
   })
 
   it("rejects a window shorter than 30 days", () => {
-    expect(() => resolveOptions({ windowDays: 29 })).toThrow(/windowDays/)
-    expect(() => resolveOptions({ windowDays: 30.5 })).toThrow(/windowDays/)
+    expect(() => resolveOptions({ timeZone: "UTC", windowDays: 29 })).toThrow(/windowDays/)
+    expect(() => resolveOptions({ timeZone: "UTC", windowDays: 30.5 })).toThrow(/windowDays/)
   })
 
   it("rejects options that are not an object", () => {

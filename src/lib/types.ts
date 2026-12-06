@@ -1,14 +1,25 @@
-/** Where a recorded unit price came from. */
-export const HISTORY_SOURCES = ["base", "price_list"] as const
+/**
+ * Where a recorded unit price came from: the base price, or a price list of
+ * type `sale` or `override`. The type decides which price applies when
+ * several are in effect at once (see `effectiveAmount`).
+ */
+export const PRICE_LIST_TYPES = ["sale", "override"] as const
+
+export type PriceListType = (typeof PRICE_LIST_TYPES)[number]
+
+export const HISTORY_SOURCES = ["base", ...PRICE_LIST_TYPES] as const
 
 export type HistorySource = (typeof HISTORY_SOURCES)[number]
 
 /**
- * `30d`: the lowest price in the full window before the reduction.
- * `since_launch`: the product has been on offer for less than the window,
- * so the reference covers the whole time since it was introduced.
+ * `full_window`: the history covers the whole window, so the reference is
+ * the lowest price of the full window.
+ * `since_first_record`: the history starts inside the window, so the
+ * reference covers only the recorded part. That happens when the product
+ * launched less than `windowDays` ago, or when the plugin was installed less
+ * than `windowDays` ago.
  */
-export type OmnibusLabel = "30d" | "since_launch"
+export type OmnibusLabel = "full_window" | "since_first_record"
 
 export type OmnibusReference = {
   amount: number
@@ -18,7 +29,7 @@ export type OmnibusReference = {
 /**
  * One recorded unit price (quantity 1) of one variant in one currency.
  * The interval is half-open: `[valid_from, valid_to)`. `valid_to: null`
- * means the price is still in effect.
+ * means the price has no planned end.
  */
 export type HistoryPoint = {
   amount: number
@@ -31,5 +42,3 @@ export type HistoryPoint = {
 export const MIN_WINDOW_DAYS = 30
 
 export const DEFAULT_WINDOW_DAYS = 30
-
-export const DEFAULT_TIME_ZONE = "Europe/Warsaw"

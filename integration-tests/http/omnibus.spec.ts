@@ -2,28 +2,30 @@ import path from "path"
 
 import {
   createApiKeysWorkflow,
+  createCustomerGroupsWorkflow,
   createPriceListsWorkflow,
   createProductsWorkflow,
+  createSalesChannelsWorkflow,
   deletePriceListsWorkflow,
+  linkSalesChannelsToApiKeyWorkflow,
+  updatePriceListPricesWorkflow,
+  updateProductsWorkflow,
   updateProductVariantsWorkflow,
 } from "@medusajs/medusa/core-flows"
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
 import type { MedusaContainer } from "@medusajs/framework/types"
+import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
+
+import type { HistoryPoint } from "../../src/lib/types"
+import { OMNIBUS_MODULE } from "../../src/modules/omnibus"
+import type OmnibusModuleService from "../../src/modules/omnibus/service"
 
 jest.setTimeout(120_000)
 
-type HistoryPoint = { amount: number; valid_from: Date; valid_to: Date | null; source: string }
+const DAY = 24 * 60 * 60 * 1000
 
-type OmnibusService = {
-  listHistory: (input: {
-    variant_ids: string[]
-    currency_code: string
-  }) => Promise<Record<string, HistoryPoint[]>>
-  applyHistory: (input: Record<string, unknown>) => Promise<void>
-}
-
-function omnibus(container: MedusaContainer): OmnibusService {
-  return container.resolve("omnibus") as OmnibusService
+function omnibus(container: MedusaContainer): OmnibusModuleService {
+  return container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
 }
 
 async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
@@ -43,7 +45,7 @@ function responseOf(error: { response: { status: number } }) {
   return error.response
 }
 
-async function historyOf(container: MedusaContainer, variantId: string) {
+async function historyOf(container: MedusaContainer, variantId: string): Promise<HistoryPoint[]> {
   const history = await omnibus(container).listHistory({
     variant_ids: [variantId],
     currency_code: "eur",
@@ -51,41 +53,15 @@ async function historyOf(container: MedusaContainer, variantId: string) {
   return history[variantId] ?? []
 }
 
+const isOpen = (row: HistoryPoint) => row.valid_to === null
+
 medusaIntegrationTestRunner({
   cwd: path.join(__dirname),
   testSuite: ({ api, getContainer, utils }) => {
     let container: MedusaContainer
+    let salesChannelId: string
     let publishableKey: string
-
-    async function createMug(): Promise<string> {
-      const { result: products } = await createProductsWorkflow(container).run({
-        input: {
-          products: [
-            {
-              title: "Ceramic mug",
-              status: "published",
-              options: [{ title: "Size", values: ["One size"] }],
-              variants: [
-                {
-                  title: "One size",
-                  options: { Size: "One size" },
-                  prices: [
-                    { amount: 100, currency_code: "eur" },
-                    { amount: 90, currency_code: "eur", min_quantity: 5 },
-                    { amount: 120, currency_code: "usd" },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      })
-      const id = products[0]!.variants[0]!.id
-      // product.created and product-variant.created both sync this variant.
-      await waitFor(() => historyOf(container, id), (rows) => rows.length === 1)
-      await settle()
-      return id
-    }
+    let productCount = 0
 
     /**
      * Subscribers start their workflows after the emitting workflow ends.
@@ -98,12 +74,84 @@ medusaIntegrationTestRunner({
       }
     }
 
+    type ProductSetup = {
+      status?: "published" | "draft"
+      inChannel?: boolean
+      sizes?: string[]
+    }
+
+    /** A product with one variant per size, each priced 100 EUR, 120 USD and 90 EUR from 5 units. */
+    async function createProduct(setup: ProductSetup = {}) {
+      const sizes = setup.sizes ?? ["One size"]
+      productCount += 1
+      const { result: products } = await createProductsWorkflow(container).run({
+        input: {
+          products: [
+            {
+              title: `Ceramic mug ${productCount}`,
+              status: setup.status ?? "published",
+              sales_channels: setup.inChannel === false ? [] : [{ id: salesChannelId }],
+              options: [{ title: "Size", values: sizes }],
+              variants: sizes.map((size) => ({
+                title: size,
+                options: { Size: size },
+                prices: [
+                  { amount: 100, currency_code: "eur" },
+                  { amount: 90, currency_code: "eur", min_quantity: 5 },
+                  { amount: 120, currency_code: "usd" },
+                ],
+              })),
+            },
+          ],
+        },
+      })
+      const product = products[0]!
+      const variantIds = product.variants.map((variant) => variant.id)
+      for (const id of variantIds) {
+        await waitFor(() => historyOf(container, id), (rows) => rows.length === 1)
+      }
+      await settle()
+      return { productId: product.id, variantIds }
+    }
+
+    async function createMug(setup: ProductSetup = {}): Promise<string> {
+      const { variantIds } = await createProduct(setup)
+      return variantIds[0]!
+    }
+
+    async function createSaleList(
+      prices: Array<{ variant_id: string; amount: number }>,
+      rules?: Record<string, string[]>
+    ) {
+      const { result: lists } = await createPriceListsWorkflow(container).run({
+        input: {
+          price_lists_data: [
+            {
+              title: "Spring sale",
+              description: "Spring sale",
+              status: "active",
+              ...(rules ? { rules } : {}),
+              prices: prices.map((price) => ({ ...price, currency_code: "eur" })),
+            },
+          ],
+        },
+      })
+      return lists[0]!.id
+    }
+
     beforeEach(async () => {
       container = getContainer()
+      const { result: channels } = await createSalesChannelsWorkflow(container).run({
+        input: { salesChannelsData: [{ name: "Webshop" }] },
+      })
+      salesChannelId = channels[0]!.id
       const { result: keys } = await createApiKeysWorkflow(container).run({
         input: { api_keys: [{ title: "Storefront", type: "publishable", created_by: "test" }] },
       })
       publishableKey = keys[0]!.token
+      await linkSalesChannelsToApiKeyWorkflow(container).run({
+        input: { id: keys[0]!.id, add: [salesChannelId] },
+      })
     })
 
     afterEach(async () => {
@@ -112,13 +160,12 @@ medusaIntegrationTestRunner({
 
     it("records the base unit price when a product is created", async () => {
       const variantId = await createMug()
-      const history = await historyOf(container, variantId)
-      expect(history).toEqual([
+      expect(await historyOf(container, variantId)).toEqual([
         expect.objectContaining({ amount: 100, source: "base", valid_to: null }),
       ])
     })
 
-    it("closes the old price and opens the new one when the variant price changes", async () => {
+    it("ends the old price and opens the new one when the variant price changes", async () => {
       const variantId = await createMug()
       await updateProductVariantsWorkflow(container).run({
         input: {
@@ -134,131 +181,199 @@ medusaIntegrationTestRunner({
       expect(history[1]).toEqual(expect.objectContaining({ amount: 80, valid_to: null }))
     })
 
-    it("records a sale price list and closes it when the list is deleted", async () => {
+    it("S10: records a sale price list and ends it when the list is deleted", async () => {
       const variantId = await createMug()
-      const { result: lists } = await createPriceListsWorkflow(container).run({
-        input: {
-          price_lists_data: [
-            {
-              title: "Spring sale",
-              description: "Spring sale",
-              status: "active",
-              prices: [{ amount: 70, currency_code: "eur", variant_id: variantId }],
-            },
-          ],
-        },
-      })
+      const listId = await createSaleList([{ variant_id: variantId, amount: 70 }])
       const withList = await waitFor(
         () => historyOf(container, variantId),
-        (rows) => rows.some((row) => row.source === "price_list")
+        (rows) => rows.some((row) => row.source === "sale")
       )
-      expect(withList.find((row) => row.source === "price_list")).toEqual(
+      expect(withList.find((row) => row.source === "sale")).toEqual(
         expect.objectContaining({ amount: 70, valid_to: null })
       )
 
-      await deletePriceListsWorkflow(container).run({ input: { ids: [lists[0]!.id] } })
-      const closed = await waitFor(
+      await deletePriceListsWorkflow(container).run({ input: { ids: [listId] } })
+      const ended = await waitFor(
         () => historyOf(container, variantId),
-        (rows) => rows.some((row) => row.source === "price_list" && row.valid_to !== null)
+        (rows) => rows.some((row) => row.source === "sale" && !isOpen(row))
       )
-      expect(closed.find((row) => row.source === "base")?.valid_to).toBeNull()
+      expect(ended.filter(isOpen)).toEqual([expect.objectContaining({ source: "base" })])
     })
 
-    it("ignores a price list for a customer group", async () => {
+    it("S11: skips a price list limited to a customer group", async () => {
       const variantId = await createMug()
-      await createPriceListsWorkflow(container).run({
+      const { result: groups } = await createCustomerGroupsWorkflow(container).run({
+        input: { customersData: [{ name: "Members" }] },
+      })
+      await createSaleList([{ variant_id: variantId, amount: 50 }], {
+        "customer.groups.id": [groups[0]!.id],
+      })
+      await settle()
+      const history = await historyOf(container, variantId)
+      expect(history.map((row) => row.source)).toEqual(["base"])
+    })
+
+    it("S24: records again only the variants whose list prices changed", async () => {
+      const { variantIds } = await createProduct({ sizes: ["S", "M"] })
+      const [small, medium] = variantIds as [string, string]
+      const listId = await createSaleList([
+        { variant_id: small, amount: 70 },
+        { variant_id: medium, amount: 70 },
+      ])
+      for (const id of variantIds) {
+        await waitFor(
+          () => historyOf(container, id),
+          (rows) => rows.some((row) => row.source === "sale")
+        )
+      }
+      await settle()
+
+      // Remove the small size's list row behind the plugin's back. A sync of
+      // the whole list would record it again; a scoped sync leaves it alone.
+      const service = omnibus(container)
+      const smallRows = await service.listOmnibusPriceEntries({
+        variant_id: small,
+        price_list_id: listId,
+      })
+      await service.softDeleteOmnibusPriceEntries(smallRows.map((row) => row.id))
+
+      const query = container.resolve(ContainerRegistrationKeys.QUERY)
+      const { data: variants } = await query.graph({
+        entity: "product_variant",
+        fields: ["id", "price_set.id"],
+        filters: { id: medium },
+      })
+      const priceSetId = (variants[0] as { price_set: { id: string } }).price_set.id
+      const { data: lists } = await query.graph({
+        entity: "price_list",
+        fields: ["id", "prices.id", "prices.price_set_id"],
+        filters: { id: listId },
+      })
+      const listPrices = (lists[0] as { prices: Array<{ id: string; price_set_id: string }> })
+        .prices
+      const mediumPrice = listPrices.find((price) => price.price_set_id === priceSetId)!
+      await updatePriceListPricesWorkflow(container).run({
         input: {
-          price_lists_data: [
+          data: [
             {
-              title: "Members",
-              description: "Members",
-              status: "active",
-              rules: { customer_group_id: ["cusgroup_members"] },
-              prices: [{ amount: 50, currency_code: "eur", variant_id: variantId }],
+              id: listId,
+              prices: [
+                { id: mediumPrice.id, amount: 60, currency_code: "eur", variant_id: medium },
+              ],
             },
           ],
         },
       })
+
+      await waitFor(
+        () => historyOf(container, medium),
+        (rows) => rows.some((row) => row.source === "sale" && row.amount === 60 && isOpen(row))
+      )
       await settle()
-      const history = await historyOf(container, variantId)
-      expect(history.some((row) => row.source === "price_list")).toBe(false)
+      const history = await historyOf(container, small)
+      expect(history.map((row) => row.source)).toEqual(["base"])
+    })
+
+    it("S25: ends the history of a variant removed through a product update", async () => {
+      const { productId, variantIds } = await createProduct({ sizes: ["S", "M"] })
+      const [small, medium] = variantIds as [string, string]
+      await updateProductsWorkflow(container).run({
+        input: { selector: { id: productId }, update: { variants: [{ id: medium }] } },
+      })
+      const history = await waitFor(
+        () => historyOf(container, small),
+        (rows) => rows.every((row) => !isOpen(row))
+      )
+      expect(history).toEqual([expect.objectContaining({ amount: 100, source: "base" })])
+      expect((await historyOf(container, medium)).filter(isOpen)).toHaveLength(1)
     })
 
     describe("GET /store/omnibus/prices", () => {
-      async function seed(entries: Array<[number, string, string | null]>) {
-        await omnibus(container).applyHistory({
-          now: entries[0]![1],
-          writes: [],
-          close_variant_ids: [],
-          close_price_list_ids: [],
-          retain_price_lists: [],
-          close_base: [],
-        })
-        for (const [amount, from] of entries) {
-          await omnibus(container).applyHistory({
-            now: from,
-            writes: [
-              {
-                variant_id: "variant_seeded",
-                price_set_id: "pset_seeded",
-                currency_code: "eur",
-                amount,
-                source: "base",
-                price_list_id: null,
-                valid_from: from,
-                valid_to: null,
-              },
-            ],
-            close_variant_ids: [],
-            close_price_list_ids: [],
-            retain_price_lists: [],
-            close_base: [],
-          })
-        }
+      /** Replaces the recorded history of a variant with the given base rows. */
+      async function seed(variantId: string, rows: Array<[number, Date, Date | null]>) {
+        const service = omnibus(container)
+        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
+        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
+        await service.createOmnibusPriceEntries(
+          rows.map(([amount, from, to]) => ({
+            variant_id: variantId,
+            product_id: existing[0]!.product_id,
+            price_set_id: existing[0]!.price_set_id,
+            currency_code: "eur",
+            price_list_id: null,
+            source: "base" as const,
+            amount,
+            valid_from: from,
+            valid_to: to,
+          }))
+        )
       }
 
-      function get(query: string) {
+      function get(query: string, key: string | null = publishableKey) {
         return api.get(`/store/omnibus/prices?${query}`, {
-          headers: { "x-publishable-api-key": publishableKey },
+          headers: key ? { "x-publishable-api-key": key } : {},
         })
       }
 
-      it("S3: returns the 30-day reference for the current step", async () => {
-        const recent = Date.now() - 2 * 24 * 60 * 60 * 1000
-        await seed([
-          [100, new Date(recent - 60 * 24 * 60 * 60 * 1000).toISOString(), null],
-          [80, new Date(recent).toISOString(), null],
+      it("returns the full-window reference for the current step", async () => {
+        const variantId = await createMug()
+        const reduced = new Date(Date.now() - 2 * DAY)
+        await seed(variantId, [
+          [100, new Date(reduced.getTime() - 60 * DAY), reduced],
+          [80, reduced, null],
         ])
-        const response = await get("variant_ids=variant_seeded,variant_unknown&currency_code=EUR")
+        const response = await get(`variant_ids=${variantId}&currency_code=EUR`)
         expect(response.status).toBe(200)
         expect(response.data).toEqual({
           currency_code: "eur",
           prices: {
-            variant_seeded: {
+            [variantId]: {
               current_amount: 80,
-              as_of: new Date(recent).toISOString(),
-              reference: { amount: 100, label: "30d" },
+              as_of: reduced.toISOString(),
+              reference: { amount: 100, label: "full_window" },
             },
-            variant_unknown: { current_amount: null, as_of: null, reference: null },
           },
         })
       })
 
-      it("S5: labels a short offering since_launch", async () => {
-        const day = 24 * 60 * 60 * 1000
-        await seed([
-          [100, new Date(Date.now() - 10 * day).toISOString(), null],
-          [80, new Date(Date.now() - 3 * day).toISOString(), null],
+      it("labels a history shorter than the window since_first_record", async () => {
+        const variantId = await createMug()
+        const reduced = new Date(Date.now() - 3 * DAY)
+        await seed(variantId, [
+          [100, new Date(Date.now() - 10 * DAY), reduced],
+          [80, reduced, null],
         ])
-        const response = await get("variant_ids=variant_seeded&currency_code=eur")
-        expect(response.data.prices.variant_seeded.reference).toEqual({
+        const response = await get(`variant_ids=${variantId}&currency_code=eur`)
+        expect(response.data.prices[variantId].reference).toEqual({
           amount: 100,
-          label: "since_launch",
+          label: "since_first_record",
         })
       })
 
+      it("S26: leaves out unknown variants and variants the storefront may not see", async () => {
+        const visible = await createMug()
+        const draft = await createMug({ status: "draft" })
+        const elsewhere = await createMug({ inChannel: false })
+        const ids = [visible, draft, elsewhere, "variant_unknown"].join(",")
+        const response = await get(`variant_ids=${ids}&currency_code=eur`)
+        expect(Object.keys(response.data.prices)).toEqual([visible])
+        expect(response.data.prices[visible]).toEqual(
+          expect.objectContaining({ current_amount: 100, reference: null })
+        )
+      })
+
+      it("rejects a publishable key without a sales channel", async () => {
+        const { result: keys } = await createApiKeysWorkflow(container).run({
+          input: { api_keys: [{ title: "Bare", type: "publishable", created_by: "test" }] },
+        })
+        const response = await get("variant_ids=a&currency_code=eur", keys[0]!.token).catch(
+          responseOf
+        )
+        expect(response.status).toBe(400)
+      })
+
       it("rejects a request without a currency or with too many variants", async () => {
-        const missing = await get("variant_ids=variant_seeded").catch(responseOf)
+        const missing = await get("variant_ids=a").catch(responseOf)
         expect(missing.status).toBe(400)
         const ids = Array.from({ length: 101 }, (_, index) => `variant_${index}`).join(",")
         const tooMany = await get(`variant_ids=${ids}&currency_code=eur`).catch(responseOf)
@@ -266,9 +381,7 @@ medusaIntegrationTestRunner({
       })
 
       it("requires a publishable API key", async () => {
-        const response = await api
-          .get("/store/omnibus/prices?variant_ids=a&currency_code=eur")
-          .catch(responseOf)
+        const response = await get("variant_ids=a&currency_code=eur", null).catch(responseOf)
         expect(response.status).toBe(400)
       })
     })

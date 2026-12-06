@@ -2,241 +2,239 @@ import path from "path"
 
 import { moduleIntegrationTestRunner } from "@medusajs/test-utils"
 
-import { emptyApplyInput, type ApplyHistoryInput, type HistoryWrite } from "../../src/lib/batch"
+import type { DesiredRow, HistoryScope } from "../../src/lib/scopes"
 import { OMNIBUS_MODULE } from "../../src/modules/omnibus"
 import type OmnibusModuleService from "../../src/modules/omnibus/service"
 
 jest.setTimeout(60_000)
 
-const NOW = new Date("2026-03-10T12:00:00.000Z")
-
 function at(iso: string): Date {
   return new Date(iso)
 }
 
-function baseWrite(
-  amount: number,
-  validFrom: string,
-  overrides: Partial<HistoryWrite> = {}
-): HistoryWrite {
+const BASE: HistoryScope = { kind: "base", variant_id: "variant_1" }
+const LIST: HistoryScope = { kind: "price_list", price_list_id: "plist_1", variant_ids: null }
+
+function base(amount: number, overrides: Partial<DesiredRow> = {}): DesiredRow {
   return {
     variant_id: "variant_1",
-    price_set_id: "pset_1",
     currency_code: "eur",
-    amount,
-    source: "base",
     price_list_id: null,
-    valid_from: validFrom,
+    product_id: "prod_1",
+    price_set_id: "pset_1",
+    source: "base",
+    amount,
+    valid_from: null,
     valid_to: null,
     ...overrides,
   }
 }
 
-function batch(now: Date, changes: Partial<ApplyHistoryInput>): ApplyHistoryInput {
-  return { ...emptyApplyInput(now), ...changes }
+function sale(amount: number, from: string | null, to: string | null, overrides: Partial<DesiredRow> = {}) {
+  return base(amount, {
+    price_list_id: "plist_1",
+    source: "sale",
+    valid_from: from ? at(from) : null,
+    valid_to: to ? at(to) : null,
+    ...overrides,
+  })
 }
 
-async function allRows(service: OmnibusModuleService) {
-  const rows = await service.listOmnibusPriceEntries({}, { take: 1000, order: { valid_from: "ASC" } })
-  return rows.map((row) => ({
-    variant_id: row.variant_id,
-    currency_code: row.currency_code,
-    source: row.source,
-    price_list_id: row.price_list_id,
-    amount: Number(row.amount),
-    valid_from: new Date(row.valid_from).toISOString(),
-    valid_to: row.valid_to ? new Date(row.valid_to).toISOString() : null,
-  }))
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 moduleIntegrationTestRunner<OmnibusModuleService>({
   moduleName: OMNIBUS_MODULE,
   resolve: path.join(__dirname, "../../src/modules/omnibus"),
   pathToMigrations: path.join(__dirname, "../../src/modules/omnibus/migrations"),
+  moduleOptions: { timeZone: "Europe/Warsaw", currencies: ["eur"] },
   testSuite: ({ service }) => {
-    describe("options", () => {
-      it("applies defaults", async () => {
-        expect(await service.getOptions()).toMatchObject({
-          timeZone: "Europe/Warsaw",
-          windowDays: 30,
-          currencies: null,
-        })
+    function sync(scopes: HistoryScope[], rows: DesiredRow[], now: string) {
+      return service.syncHistory(scopes, async () => rows, { now: at(now) })
+    }
+
+    async function rows() {
+      const entries = await service.listOmnibusPriceEntries(
+        {},
+        { take: null, order: { valid_from: "ASC" }, withDeleted: true }
+      )
+      return entries.map((entry) => ({
+        variant_id: entry.variant_id,
+        price_list_id: entry.price_list_id,
+        source: entry.source,
+        amount: Number(entry.amount),
+        valid_from: new Date(entry.valid_from).toISOString(),
+        valid_to: entry.valid_to ? new Date(entry.valid_to).toISOString() : null,
+        deleted: entry.deleted_at !== null,
+      }))
+    }
+
+    it("resolves the options it was given", async () => {
+      expect(await service.getOptions()).toEqual({
+        currencies: ["eur"],
+        timeZone: "Europe/Warsaw",
+        windowDays: 30,
+        priceListTypes: ["sale", "override"],
+        reconcile: true,
       })
     })
 
-    describe("applyHistory", () => {
-      it("records a first price, ignores the same amount and closes on a change", async () => {
-        await service.applyHistory(batch(at("2026-03-01T00:00:00Z"), {
-          writes: [baseWrite(100, "2026-03-01T00:00:00.000Z")],
-        }))
-        await service.applyHistory(batch(at("2026-03-05T00:00:00Z"), {
-          writes: [baseWrite(100, "2026-03-05T00:00:00.000Z")],
-        }))
-        await service.applyHistory(batch(NOW, {
-          writes: [baseWrite(80, NOW.toISOString())],
-        }))
+    it("records a price, ignores the same price and switches on a change", async () => {
+      await sync([BASE], [base(100)], "2026-03-01T10:00:00Z")
+      await sync([BASE], [base(100)], "2026-03-05T10:00:00Z")
+      const result = await sync([BASE], [base(80)], "2026-03-10T10:00:00Z")
+      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
+      expect(await rows()).toEqual([
+        expect.objectContaining({ amount: 100, valid_from: "2026-03-01T10:00:00.000Z", valid_to: "2026-03-10T10:00:00.000Z" }),
+        expect.objectContaining({ amount: 80, valid_from: "2026-03-10T10:00:00.000Z", valid_to: null }),
+      ])
+    })
 
-        expect(await allRows(service)).toEqual([
-          expect.objectContaining({
-            amount: 100,
-            valid_from: "2026-03-01T00:00:00.000Z",
-            valid_to: NOW.toISOString(),
-          }),
-          expect.objectContaining({ amount: 80, valid_from: NOW.toISOString(), valid_to: null }),
-        ])
+    it("lists history per variant as numbers, oldest first, in one currency", async () => {
+      await sync([BASE], [base(100), base(400, { currency_code: "pln" })], "2026-03-01T10:00:00Z")
+      await sync([BASE], [base(80), base(400, { currency_code: "pln" })], "2026-03-10T10:00:00Z")
+      const history = await service.listHistory({ variant_ids: ["variant_1", "variant_2"], currency_code: "EUR" })
+      expect(history.variant_2).toEqual([])
+      expect(history.variant_1).toEqual([
+        { amount: 100, source: "base", valid_from: at("2026-03-01T10:00:00Z"), valid_to: at("2026-03-10T10:00:00Z") },
+        { amount: 80, source: "base", valid_from: at("2026-03-10T10:00:00Z"), valid_to: null },
+      ])
+    })
+
+    it("S8, S18: soft-deletes a future list row when the list goes away before it starts", async () => {
+      await sync([BASE, LIST], [base(100), sale(50, "2026-03-15T00:00:00Z", null)], "2026-03-01T10:00:00Z")
+      await sync([LIST], [], "2026-03-05T10:00:00Z")
+      const history = await service.listHistory({ variant_ids: ["variant_1"], currency_code: "eur" })
+      expect(history.variant_1).toEqual([expect.objectContaining({ amount: 100, valid_to: null })])
+      expect((await rows()).find((row) => row.price_list_id)).toEqual(
+        expect.objectContaining({ amount: 50, deleted: true })
+      )
+    })
+
+    it("S19: moves a rescheduled future list", async () => {
+      await sync([LIST], [sale(70, "2026-03-10T00:00:00Z", null)], "2026-03-01T10:00:00Z")
+      await sync([LIST], [sale(70, "2026-03-15T00:00:00Z", null)], "2026-03-02T10:00:00Z")
+      const live = (await rows()).filter((row) => !row.deleted)
+      expect(live).toEqual([expect.objectContaining({ amount: 70, valid_from: "2026-03-15T00:00:00.000Z" })])
+    })
+
+    it("drops a future row and reopens the running row in one sync", async () => {
+      const row = {
+        variant_id: "variant_1",
+        product_id: "prod_1",
+        price_set_id: "pset_1",
+        currency_code: "eur",
+        amount: 70,
+        source: "sale" as const,
+        price_list_id: "plist_1",
+      }
+      // A run that ends on 31 March and an open-ended one from 10 April.
+      await service.createOmnibusPriceEntries([
+        { ...row, valid_from: at("2026-03-01T10:00:00Z"), valid_to: at("2026-03-31T00:00:00Z") },
+        { ...row, valid_from: at("2026-04-10T00:00:00Z"), valid_to: null },
+      ])
+      // The list becomes one open-ended run: the April row goes, the March row reopens.
+      await expect(sync([LIST], [sale(70, null, null)], "2026-03-20T10:00:00Z")).resolves.toEqual({
+        dropped: 1,
+        ended: 0,
+        extended: 1,
+        created: 0,
       })
+      const live = (await rows()).filter((entry) => !entry.deleted)
+      expect(live).toEqual([expect.objectContaining({ valid_from: "2026-03-01T10:00:00.000Z", valid_to: null })])
+    })
 
-      it("returns history per variant as numbers, oldest first", async () => {
-        await service.applyHistory(batch(NOW, {
-          writes: [
-            baseWrite(19.99, "2026-03-01T00:00:00.000Z"),
-            baseWrite(5, "2026-03-01T00:00:00.000Z", { variant_id: "variant_2", price_set_id: "pset_2" }),
-          ],
-        }))
-        const history = await service.listHistory({
-          variant_ids: ["variant_1", "variant_2", "variant_3"],
-          currency_code: "EUR",
-        })
-        expect(history.variant_1).toEqual([
-          { amount: 19.99, valid_from: at("2026-03-01T00:00:00Z"), valid_to: null, source: "base" },
-        ])
-        expect(history.variant_2?.[0]?.amount).toBe(5)
-        expect(history.variant_3).toEqual([])
+    it("ends every row of a deleted variant", async () => {
+      await sync([BASE, LIST], [base(100), sale(70, null, null)], "2026-03-01T10:00:00Z")
+      await sync([{ kind: "variant", variant_id: "variant_1" }], [], "2026-03-05T10:00:00Z")
+      expect((await rows()).every((row) => row.valid_to === "2026-03-05T10:00:00.000Z")).toBe(true)
+    })
+
+    it("lists the variants of a product that still have a price", async () => {
+      const second = { variant_id: "variant_2", price_set_id: "pset_2" }
+      const elsewhere = { variant_id: "variant_3", price_set_id: "pset_3", product_id: "prod_2" }
+      await sync(
+        [BASE, { kind: "base", variant_id: "variant_2" }, { kind: "base", variant_id: "variant_3" }],
+        [base(100), base(100, second), base(100, elsewhere)],
+        "2026-03-01T10:00:00Z"
+      )
+      await sync([{ kind: "variant", variant_id: "variant_2" }], [], "2026-03-05T10:00:00Z")
+      expect(await service.listRecordedVariantIds(["prod_1"])).toEqual(["variant_1"])
+      expect(await service.listRecordedVariantIds([])).toEqual([])
+    })
+
+    it("syncs only the variants of a partial list scope", async () => {
+      const other = { variant_id: "variant_2", price_set_id: "pset_2" }
+      await sync([LIST], [sale(70, null, null), sale(60, null, null, other)], "2026-03-01T10:00:00Z")
+      await sync(
+        [{ kind: "price_list", price_list_id: "plist_1", variant_ids: ["variant_2"] }],
+        [],
+        "2026-03-05T10:00:00Z"
+      )
+      const byVariant = Object.fromEntries((await rows()).map((row) => [row.variant_id, row.valid_to]))
+      expect(byVariant).toEqual({ variant_1: null, variant_2: "2026-03-05T10:00:00.000Z" })
+    })
+
+    it("S16: reads the catalog only after the previous sync of the scope committed", async () => {
+      await sync([BASE], [base(100)], "2026-03-01T10:00:00Z")
+      let catalog = 90
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      let firstLoaded = false
+      let secondLoaded = false
+
+      const first = service.syncHistory([BASE], async () => {
+        const amount = catalog
+        firstLoaded = true
+        await gate
+        return [base(amount)]
       })
-
-      it("S8: records a future price list row and the base price stays open", async () => {
-        await service.applyHistory(batch(NOW, {
-          writes: [
-            baseWrite(100, "2026-03-01T00:00:00.000Z"),
-            baseWrite(80, "2026-04-01T00:00:00.000Z", {
-              source: "price_list",
-              price_list_id: "plist_1",
-              valid_to: "2026-04-10T00:00:00.000Z",
-            }),
-          ],
-        }))
-        const rows = await allRows(service)
-        expect(rows.filter((row) => row.valid_to === null)).toHaveLength(1)
-        expect(rows).toContainEqual(
-          expect.objectContaining({
-            price_list_id: "plist_1",
-            valid_from: "2026-04-01T00:00:00.000Z",
-            valid_to: "2026-04-10T00:00:00.000Z",
-          })
-        )
+      while (!firstLoaded) await sleep(10)
+      catalog = 80
+      const second = service.syncHistory([BASE], async () => {
+        secondLoaded = true
+        return [base(catalog)]
       })
+      await sleep(300)
+      expect(secondLoaded).toBe(false)
+      release()
+      await Promise.all([first, second])
 
-      it("S10: closes every open row of a removed price list", async () => {
-        await service.applyHistory(batch(at("2026-03-01T00:00:00Z"), {
-          writes: [
-            baseWrite(80, "2026-03-01T00:00:00.000Z", { source: "price_list", price_list_id: "plist_1" }),
-            baseWrite(40, "2026-03-01T00:00:00.000Z", {
-              variant_id: "variant_2",
-              price_set_id: "pset_2",
-              source: "price_list",
-              price_list_id: "plist_1",
-            }),
-          ],
-        }))
-        await service.applyHistory(batch(NOW, { close_price_list_ids: ["plist_1"] }))
-        const rows = await allRows(service)
-        expect(rows.every((row) => row.valid_to === NOW.toISOString())).toBe(true)
-      })
+      const history = await service.listHistory({ variant_ids: ["variant_1"], currency_code: "eur" })
+      const open = history.variant_1!.filter((point) => point.valid_to === null)
+      expect(open).toEqual([expect.objectContaining({ amount: 80 })])
+      expect(history.variant_1!.map((point) => point.amount)).toEqual([100, 90, 80])
+    })
 
-      it("closes list rows for variants and currencies the list no longer prices", async () => {
-        const listWrite = { source: "price_list" as const, price_list_id: "plist_1" }
-        await service.applyHistory(batch(at("2026-03-01T00:00:00Z"), {
-          writes: [
-            baseWrite(80, "2026-03-01T00:00:00.000Z", listWrite),
-            baseWrite(340, "2026-03-01T00:00:00.000Z", { ...listWrite, currency_code: "pln" }),
-          ],
-        }))
-        await service.applyHistory(batch(NOW, {
-          retain_price_lists: [
-            { price_list_id: "plist_1", keep: [{ variant_id: "variant_1", currency_code: "eur" }] },
-          ],
-        }))
-        const rows = await allRows(service)
-        expect(rows.find((row) => row.currency_code === "eur")?.valid_to).toBeNull()
-        expect(rows.find((row) => row.currency_code === "pln")?.valid_to).toBe(NOW.toISOString())
-      })
-
-      it("closes the base row of a currency that lost its base price", async () => {
-        await service.applyHistory(batch(at("2026-03-01T00:00:00Z"), {
-          writes: [
-            baseWrite(100, "2026-03-01T00:00:00.000Z"),
-            baseWrite(430, "2026-03-01T00:00:00.000Z", { currency_code: "pln" }),
-          ],
-        }))
-        await service.applyHistory(batch(NOW, {
-          close_base: [{ variant_id: "variant_1", currency_codes: ["pln"] }],
-        }))
-        const rows = await allRows(service)
-        expect(rows.find((row) => row.currency_code === "eur")?.valid_to).toBeNull()
-        expect(rows.find((row) => row.currency_code === "pln")?.valid_to).toBe(NOW.toISOString())
-      })
-
-      it("closes every row of a deleted variant", async () => {
-        await service.applyHistory(batch(at("2026-03-01T00:00:00Z"), {
-          writes: [baseWrite(100, "2026-03-01T00:00:00.000Z")],
-        }))
-        await service.applyHistory(batch(NOW, { close_variant_ids: ["variant_1"] }))
-        expect((await allRows(service))[0]?.valid_to).toBe(NOW.toISOString())
-      })
-
-      it("skips an opening row when the currency already has history", async () => {
-        await service.applyHistory(batch(at("2026-03-01T00:00:00Z"), {
-          writes: [baseWrite(100, "2026-03-01T00:00:00.000Z")],
-        }))
-        await service.applyHistory(batch(NOW, {
-          writes: [baseWrite(90, NOW.toISOString(), { only_if_empty: true })],
-        }))
-        const rows = await allRows(service)
-        expect(rows).toHaveLength(1)
-        expect(rows[0]?.amount).toBe(100)
-      })
-
-      it("S16: concurrent batches leave one open row per key and no overlap", async () => {
-        const amounts = [100, 90, 80, 70, 60, 50, 40, 30]
-        await Promise.all(
-          amounts.map((amount, index) =>
-            service.applyHistory(
-              batch(new Date(NOW.getTime() + index * 1000), {
-                writes: [baseWrite(amount, new Date(NOW.getTime() + index * 1000).toISOString())],
-              })
-            )
-          )
-        )
-        const rows = await allRows(service)
-        expect(rows.filter((row) => row.valid_to === null)).toHaveLength(1)
-        for (let i = 0; i < rows.length; i += 1) {
-          for (let j = i + 1; j < rows.length; j += 1) {
-            const left = rows[i]!
-            const right = rows[j]!
-            const start = Math.max(Date.parse(left.valid_from), Date.parse(right.valid_from))
-            const end = Math.min(
-              left.valid_to ? Date.parse(left.valid_to) : Infinity,
-              right.valid_to ? Date.parse(right.valid_to) : Infinity
-            )
-            expect(start < end).toBe(false)
-          }
+    it("S16: concurrent syncs leave one open row per key and no overlap", async () => {
+      await Promise.all(
+        [100, 90, 80, 70, 60].map((amount) => service.syncHistory([BASE, LIST], async () => [base(amount), sale(amount - 5, null, null)]))
+      )
+      const live = (await rows()).filter((row) => !row.deleted)
+      for (const key of [null, "plist_1"]) {
+        const keyRows = live.filter((row) => row.price_list_id === key)
+        expect(keyRows.filter((row) => row.valid_to === null)).toHaveLength(1)
+        for (let i = 1; i < keyRows.length; i += 1) {
+          expect(keyRows[i]!.valid_from >= keyRows[i - 1]!.valid_to!).toBe(true)
         }
-      })
+      }
+    })
 
-      it("the database rejects a second open row for one key", async () => {
-        const row = {
-          variant_id: "variant_1",
-          price_set_id: "pset_1",
-          currency_code: "eur",
-          amount: 100,
-          source: "base" as const,
-          price_list_id: null,
-          valid_from: at("2026-03-01T00:00:00Z"),
-          valid_to: null,
-        }
-        await service.createOmnibusPriceEntries(row)
-        await expect(service.createOmnibusPriceEntries({ ...row, amount: 90 })).rejects.toThrow()
-      })
+    it("the database rejects a second open row for one key", async () => {
+      const row = {
+        variant_id: "variant_1",
+        product_id: "prod_1",
+        price_set_id: "pset_1",
+        currency_code: "eur",
+        amount: 100,
+        source: "base" as const,
+        price_list_id: null,
+        valid_from: at("2026-03-01T10:00:00Z"),
+        valid_to: null,
+      }
+      await service.createOmnibusPriceEntries(row)
+      await expect(service.createOmnibusPriceEntries({ ...row, amount: 90 })).rejects.toThrow()
     })
   },
 })

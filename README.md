@@ -15,15 +15,19 @@ reference price your storefront needs to show next to a reduced price.
 ## What it does
 
 - Records the base price and the prices of active `sale` and `override`
-  price lists, per variant and currency, as time intervals.
+  price lists without rules, per variant and currency, as time intervals.
+- Computes the price customers actually paid at each moment, following
+  Medusa's own price selection (an override wins; a sale applies only when
+  it is below the base price).
 - Computes the reference price for a reduction step:
-  - `30d`: the lowest price in the 30 full calendar days before the day the
-    reduction started;
-  - `since_launch`: the product has been on offer for less than 30 days, so
-    the reference covers the whole time since it was introduced.
+  - `full_window`: the lowest price in the 30 full calendar days before the
+    day the reduction started;
+  - `since_first_record`: the history is shorter than 30 days (the product
+    launched recently, or the plugin was installed recently), so the
+    reference covers the recorded period.
 - Uses calendar days in your store's time zone, compares amounts at the
-  precision of each currency (JPY, KWD), and ignores prices for customer
-  groups, sales channels and quantity tiers.
+  precision of each currency (JPY, KWD), and skips price lists with rules
+  (customer groups, sales channels) and quantity tiers.
 - Never writes to the Pricing module. It only reads your prices.
 
 The exact rules, scenarios and invariants are in [SPEC.md](./SPEC.md).
@@ -34,7 +38,7 @@ The exact rules, scenarios and invariants are in [SPEC.md](./SPEC.md).
 - Node.js `>= 22.22.0`
 - PostgreSQL
 
-## Options (planned)
+## Options
 
 ```ts
 // medusa-config.ts
@@ -42,16 +46,62 @@ plugins: [
   {
     resolve: "medusa-plugin-omnibus",
     options: {
-      currencies: ["eur", "pln"], // default: the supported currencies of your store
-      timeZone: "Europe/Warsaw", // calendar used for the 30-day window
+      timeZone: "Europe/Berlin", // required: calendar of the 30-day window
+      currencies: ["eur"], // default: the supported currencies of your store
       windowDays: 30, // at least 30
       priceListTypes: ["sale", "override"],
-      excludedRuleAttributes: ["customer_group_id", "sales_channel_id"],
-      reconcile: true, // daily job that repairs missed events
     },
   },
 ]
 ```
+
+`reconcile` (a daily job that repairs missed events) is accepted but the job
+is not built yet.
+
+## Store API
+
+`GET /store/omnibus/prices?variant_ids=a,b&currency_code=eur`
+
+Send your publishable API key in `x-publishable-api-key`. The key needs a
+sales channel. Up to 100 variant ids per request.
+
+```json
+{
+  "currency_code": "eur",
+  "prices": {
+    "variant_123": {
+      "current_amount": 80,
+      "as_of": "2026-03-15T09:00:00.000Z",
+      "reference": { "amount": 100, "label": "full_window" }
+    }
+  }
+}
+```
+
+- Only variants of published products in the key's sales channels are
+  returned. Other ids are left out.
+- `as_of` is the start of the step that set the current price. Pass
+  `as_of` in the query to evaluate a reduction announced from another date.
+- `reference` is returned even when `current_amount` is not lower. Show it
+  whenever you announce a reduction; `null` means no price applied before.
+
+## Module API
+
+Resolve the module as `omnibus` to read the history in your own code:
+
+- `listHistory({ variant_ids, currency_code })`: recorded rows per variant.
+- `getOptions()`: the options with defaults applied.
+
+The module also has the CRUD methods Medusa generates for every module
+(`createOmnibusPriceEntries` and so on). They skip the plugin's locks and
+rules and can break the history. Do not use them.
+
+## Concurrency
+
+Every sync takes a Postgres advisory lock for each variant and price list it
+touches, then reads the current prices, so the last sync wins. A price list
+sync that runs at the same time as the deletion of one of its variants can
+leave that variant with one open list row until the list syncs again.
 
 ## Development
 
@@ -59,6 +109,8 @@ plugins: [
 yarn install
 docker compose up -d   # Postgres on port 5433 for integration tests
 yarn test:unit
+yarn test:module
+yarn test:integration
 yarn typecheck
 yarn lint
 yarn build

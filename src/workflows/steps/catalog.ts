@@ -1,10 +1,19 @@
-import type { MedusaContainer } from "@medusajs/framework/types"
+import type { MedusaContainer, RemoteQueryFunction } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
 
-import type { CatalogVariant } from "../../lib/batch"
-import type { PriceListLike, RawPrice } from "../../lib/record"
+import { toDate } from "../../lib/calendar"
+import { toAmount } from "../../lib/money"
+import type { CatalogPrice, CatalogPriceList, CatalogVariant, PriceSetOwner } from "../../lib/prices"
 
-const CHUNK = 100
+/**
+ * Reads the catalog through Query and normalizes it into the strict types of
+ * `src/lib/prices.ts`. Anything the plugin cannot read safely is dropped
+ * here, so the pure code never guesses.
+ */
+
+export type Query = Omit<RemoteQueryFunction, symbol>
+
+const CHUNK = 500
 
 const PRICE_FIELDS = [
   "amount",
@@ -14,32 +23,6 @@ const PRICE_FIELDS = [
   "price_set_id",
   "rules_count",
 ]
-
-const VARIANT_FIELDS = [
-  "id",
-  "price_set.id",
-  ...PRICE_FIELDS.map((field) => `prices.${field}`),
-]
-
-const PRICE_LIST_FIELDS = [
-  "id",
-  "type",
-  "status",
-  "starts_at",
-  "ends_at",
-  "created_at",
-  "price_list_rules.attribute",
-  ...PRICE_FIELDS.map((field) => `prices.${field}`),
-]
-
-type GraphQuery = {
-  graph: (config: {
-    entity: string
-    fields: string[]
-    filters?: Record<string, unknown>
-    withDeleted?: boolean
-  }) => Promise<{ data: unknown[] }>
-}
 
 type UnknownRecord = Record<string, unknown>
 
@@ -54,160 +37,178 @@ function readString(record: UnknownRecord | null, key: string): string | null {
   return typeof value === "string" && value.length > 0 ? value : null
 }
 
-function readNumber(record: UnknownRecord, key: string): number | null {
-  const value = record[key]
-  return typeof value === "number" ? value : null
-}
-
-function chunks<T>(items: readonly T[]): T[][] {
-  const result: T[][] = []
-  for (let index = 0; index < items.length; index += CHUNK) {
-    result.push(items.slice(index, index + CHUNK))
+function chunks(items: readonly string[]): string[][] {
+  const unique = [...new Set(items.filter(Boolean))]
+  const result: string[][] = []
+  for (let index = 0; index < unique.length; index += CHUNK) {
+    result.push(unique.slice(index, index + CHUNK))
   }
   return result
 }
 
-function unique(items: readonly string[] | undefined): string[] {
-  return [...new Set((items ?? []).filter(Boolean))]
+function toCatalogPrice(value: unknown): CatalogPrice | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const amount = toAmount(record.amount)
+  const currencyCode = readString(record, "currency_code")
+  const priceSetId = readString(record, "price_set_id")
+  const rulesCount = toAmount(record.rules_count)
+  if (amount === null || !currencyCode || !priceSetId || rulesCount === null) {
+    return null
+  }
+  return {
+    amount,
+    currency_code: currencyCode.toLowerCase(),
+    min_quantity: toAmount(record.min_quantity),
+    price_list_id: readString(record, "price_list_id"),
+    price_set_id: priceSetId,
+    rules_count: rulesCount,
+  }
 }
 
-function readPrices(value: unknown): RawPrice[] {
+function toCatalogPrices(value: unknown): CatalogPrice[] {
   if (!Array.isArray(value)) return []
-  const prices: RawPrice[] = []
-  for (const entry of value) {
-    const record = asRecord(entry)
-    if (!record) continue
-    prices.push({
-      amount: record.amount,
-      currency_code: readString(record, "currency_code"),
-      min_quantity: record.min_quantity,
-      price_list_id: readString(record, "price_list_id"),
-      price_set_id: readString(record, "price_set_id"),
-      rules_count: readNumber(record, "rules_count"),
-    })
-  }
-  return prices
+  return value.flatMap((entry) => {
+    const price = toCatalogPrice(entry)
+    return price ? [price] : []
+  })
 }
 
 function toCatalogVariant(value: unknown): CatalogVariant | null {
   const record = asRecord(value)
   const id = readString(record, "id")
-  if (!record || !id) return null
+  const productId = readString(record, "product_id")
+  if (!record || !id || !productId) return null
   return {
     id,
+    product_id: productId,
     price_set_id: readString(asRecord(record.price_set), "id"),
-    prices: readPrices(record.prices),
+    prices: toCatalogPrices(record.prices),
   }
 }
 
-function toPriceList(value: unknown): PriceListLike | null {
+function toCatalogPriceList(value: unknown): CatalogPriceList | null {
   const record = asRecord(value)
   const id = readString(record, "id")
-  if (!record || !id) return null
-  const rules = Array.isArray(record.price_list_rules)
-    ? record.price_list_rules
-        .map((rule) => ({ attribute: readString(asRecord(rule), "attribute") }))
-        .filter((rule) => rule.attribute !== null)
-    : []
+  const rulesCount = toAmount(record?.rules_count)
+  if (!record || !id || rulesCount === null) return null
   return {
     id,
     type: readString(record, "type"),
     status: readString(record, "status"),
-    starts_at: (record.starts_at as string | Date | null) ?? null,
-    ends_at: (record.ends_at as string | Date | null) ?? null,
-    created_at: (record.created_at as string | Date | null) ?? null,
-    price_list_rules: rules,
-    prices: readPrices(record.prices),
+    starts_at: toDate(record.starts_at),
+    ends_at: toDate(record.ends_at),
+    rules_count: rulesCount,
+    prices: toCatalogPrices(record.prices),
   }
 }
 
-export function graphQuery(container: MedusaContainer): GraphQuery {
-  return container.resolve(ContainerRegistrationKeys.QUERY) as unknown as GraphQuery
+export function queryOf(container: MedusaContainer): Query {
+  return container.resolve(ContainerRegistrationKeys.QUERY)
 }
 
-/** Variants by id and by product, with every price of their price sets. */
-export async function loadVariants(
-  query: GraphQuery,
-  filter: { variantIds?: string[]; productIds?: string[] }
-): Promise<CatalogVariant[]> {
-  const byId = new Map<string, CatalogVariant>()
+/**
+ * Splits variants, asked for by id or by product, into live ones and ones
+ * that no longer exist (soft-deleted, or unknown ids). Soft-deleted variants
+ * of a product count too. A variant that a product update removed is gone
+ * for good, so pass its id: the caller finds it in the history.
+ */
+export async function loadVariantStates(
+  query: Query,
+  filter: { variantIds: readonly string[]; productIds: readonly string[] }
+): Promise<{ live: string[]; removed: string[] }> {
+  const deletedAt = new Map<string, boolean>()
   const collect = (data: unknown[]) => {
     for (const entry of data) {
-      const variant = toCatalogVariant(entry)
-      if (variant) byId.set(variant.id, variant)
+      const record = asRecord(entry)
+      const id = readString(record, "id")
+      if (id) deletedAt.set(id, Boolean(record?.deleted_at))
     }
   }
-  for (const ids of chunks(unique(filter.variantIds))) {
+  for (const ids of chunks(filter.variantIds)) {
     const { data } = await query.graph({
       entity: "product_variant",
-      fields: VARIANT_FIELDS,
+      fields: ["id", "deleted_at"],
       filters: { id: ids },
-    })
-    collect(data)
-  }
-  for (const ids of chunks(unique(filter.productIds))) {
-    const { data } = await query.graph({
-      entity: "product_variant",
-      fields: VARIANT_FIELDS,
-      filters: { product_id: ids },
-    })
-    collect(data)
-  }
-  return [...byId.values()]
-}
-
-/** Ids of the variants of products, including soft-deleted ones. */
-export async function loadDeletedProductVariantIds(
-  query: GraphQuery,
-  productIds: string[]
-): Promise<string[]> {
-  const ids: string[] = []
-  for (const chunk of chunks(unique(productIds))) {
-    const { data } = await query.graph({
-      entity: "product_variant",
-      fields: ["id"],
-      filters: { product_id: chunk },
       withDeleted: true,
     })
-    for (const entry of data) {
-      const id = readString(asRecord(entry), "id")
-      if (id) ids.push(id)
-    }
+    collect(data)
   }
-  return ids
+  for (const ids of chunks(filter.productIds)) {
+    const { data } = await query.graph({
+      entity: "product_variant",
+      fields: ["id", "deleted_at"],
+      filters: { product_id: ids },
+      withDeleted: true,
+    })
+    collect(data)
+  }
+  const live: string[] = []
+  const removed = filter.variantIds.filter((id) => !deletedAt.has(id))
+  for (const [id, deleted] of deletedAt) (deleted ? removed : live).push(id)
+  return { live: live.sort(), removed: [...new Set(removed)].sort() }
 }
 
-/** Price lists with all their prices. Ids that are not found are returned as missing. */
-export async function loadPriceLists(
-  query: GraphQuery,
-  priceListIds: string[]
-): Promise<{ lists: PriceListLike[]; missing: string[] }> {
-  const lists: PriceListLike[] = []
-  for (const ids of chunks(unique(priceListIds))) {
+/** Live variants with every price of their price sets. */
+export async function loadVariants(
+  query: Query,
+  variantIds: readonly string[]
+): Promise<CatalogVariant[]> {
+  const variants: CatalogVariant[] = []
+  for (const ids of chunks(variantIds)) {
     const { data } = await query.graph({
-      entity: "price_list",
-      fields: PRICE_LIST_FIELDS,
+      entity: "product_variant",
+      fields: [
+        "id",
+        "product_id",
+        "price_set.id",
+        ...PRICE_FIELDS.map((field) => `prices.${field}`),
+      ],
       filters: { id: ids },
     })
     for (const entry of data) {
-      const list = toPriceList(entry)
-      if (list) lists.push(list)
+      const variant = toCatalogVariant(entry)
+      if (variant) variants.push(variant)
     }
   }
-  const found = new Set(lists.map((list) => list.id))
-  return {
-    lists,
-    missing: unique(priceListIds).filter((id) => !found.has(id)),
-  }
+  return variants
 }
 
-/** Variant id of each price set. */
-export async function loadVariantIdsByPriceSet(
-  query: GraphQuery,
-  priceSetIds: string[]
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>()
-  for (const ids of chunks(unique(priceSetIds))) {
+/** Price lists with all their prices. Deleted and unknown ids are absent. */
+export async function loadPriceLists(
+  query: Query,
+  priceListIds: readonly string[]
+): Promise<Map<string, CatalogPriceList>> {
+  const lists = new Map<string, CatalogPriceList>()
+  for (const ids of chunks(priceListIds)) {
+    const { data } = await query.graph({
+      entity: "price_list",
+      fields: [
+        "id",
+        "type",
+        "status",
+        "starts_at",
+        "ends_at",
+        "rules_count",
+        ...PRICE_FIELDS.map((field) => `prices.${field}`),
+      ],
+      filters: { id: ids },
+    })
+    for (const entry of data) {
+      const list = toCatalogPriceList(entry)
+      if (list) lists.set(list.id, list)
+    }
+  }
+  return lists
+}
+
+/** The live variant, and its product, of each price set that belongs to one. */
+export async function loadPriceSetOwners(
+  query: Query,
+  priceSetIds: readonly string[]
+): Promise<Map<string, PriceSetOwner>> {
+  const variantIdByPriceSet = new Map<string, string>()
+  for (const ids of chunks(priceSetIds)) {
     const { data } = await query.graph({
       entity: "product_variant_price_set",
       fields: ["variant_id", "price_set_id"],
@@ -217,14 +218,35 @@ export async function loadVariantIdsByPriceSet(
       const record = asRecord(entry)
       const variantId = readString(record, "variant_id")
       const priceSetId = readString(record, "price_set_id")
-      if (variantId && priceSetId) map.set(priceSetId, variantId)
+      if (variantId && priceSetId) variantIdByPriceSet.set(priceSetId, variantId)
     }
   }
-  return map
+
+  const productIdByVariant = new Map<string, string>()
+  for (const ids of chunks([...variantIdByPriceSet.values()])) {
+    const { data } = await query.graph({
+      entity: "product_variant",
+      fields: ["id", "product_id"],
+      filters: { id: ids },
+    })
+    for (const entry of data) {
+      const record = asRecord(entry)
+      const id = readString(record, "id")
+      const productId = readString(record, "product_id")
+      if (id && productId) productIdByVariant.set(id, productId)
+    }
+  }
+
+  const owners = new Map<string, PriceSetOwner>()
+  for (const [priceSetId, variantId] of variantIdByPriceSet) {
+    const productId = productIdByVariant.get(variantId)
+    if (productId) owners.set(priceSetId, { variant_id: variantId, product_id: productId })
+  }
+  return owners
 }
 
-/** Currencies of every store, when the plugin options do not list them. */
-export async function loadStoreCurrencies(query: GraphQuery): Promise<string[]> {
+/** Supported currencies of every store, for when the options list none. */
+export async function loadStoreCurrencies(query: Query): Promise<string[]> {
   const { data } = await query.graph({
     entity: "store",
     fields: ["supported_currencies.currency_code"],
