@@ -8,7 +8,7 @@ export type PriceListType = (typeof PRICE_LIST_TYPES)[number]
 const MAX_WINDOW_DAYS = 365
 
 export type OmnibusPluginOptions = {
-  /** ISO 4217 codes to track. Default: the currencies of the store's regions. */
+  /** ISO 4217 codes to track. Default: the supported currencies of the store. */
   currencies?: string[]
   /** IANA time zone of the store's calendar. Default: `Europe/Warsaw`. */
   timeZone?: string

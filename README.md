@@ -42,7 +42,7 @@ plugins: [
   {
     resolve: "medusa-plugin-omnibus",
     options: {
-      currencies: ["eur", "pln"], // default: the currencies of your regions
+      currencies: ["eur", "pln"], // default: the supported currencies of your store
       timeZone: "Europe/Warsaw", // calendar used for the 30-day window
       windowDays: 30, // at least 30
       priceListTypes: ["sale", "override"],
