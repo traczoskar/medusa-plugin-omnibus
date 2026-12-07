@@ -537,6 +537,11 @@ medusaIntegrationTestRunner({
               current_amount: 80,
               as_of: reduced.toISOString(),
               reference: { amount: 100, label: "full_window" },
+              catalog_amount: 80,
+              promotions: [],
+              is_reduction: true,
+              discount_percent: 20,
+              savings_amount: 20,
             },
           },
         })
@@ -552,7 +557,7 @@ medusaIntegrationTestRunner({
           [80, second, null],
         ])
         const current = await get(`variant_ids=${variantId}&currency_code=eur`)
-        expect(current.data.prices[variantId]).toEqual({
+        expect(current.data.prices[variantId]).toMatchObject({
           current_amount: 80,
           as_of: second.toISOString(),
           reference: { amount: 90, label: "full_window" },
@@ -571,7 +576,7 @@ medusaIntegrationTestRunner({
           [100, raised, null],
         ])
         const response = await get(`variant_ids=${variantId}&currency_code=eur`)
-        expect(response.data.prices[variantId]).toEqual({
+        expect(response.data.prices[variantId]).toMatchObject({
           current_amount: 100,
           as_of: raised.toISOString(),
           reference: { amount: 120, label: "full_window" },
@@ -821,6 +826,283 @@ medusaIntegrationTestRunner({
           .get("/admin/omnibus/report?currency_code=euro", { headers })
           .catch(responseOf)
         expect(invalid.status).toBe(400)
+      })
+    })
+
+    describe("promotions", () => {
+      const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
+
+      /** Replaces the recorded EUR history of a variant with one base price since `from`. */
+      async function seedBase(variantId: string, rows: Array<[number, Date, Date | null]>) {
+        const service = omnibus(container)
+        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
+        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
+        await service.createOmnibusPriceEntries(
+          rows.map(([amount, from, to]) => ({
+            variant_id: variantId,
+            product_id: existing[0]!.product_id,
+            region_id: null,
+            currency_code: "eur",
+            price_list_id: null,
+            source: "base" as const,
+            amount,
+            valid_from: from,
+            valid_to: to,
+          }))
+        )
+      }
+
+      async function promotionRows(productId: string) {
+        const history = await omnibus(container).listPromotionHistory({ product_ids: [productId] })
+        return history[productId] ?? []
+      }
+
+      type PromotionSetup = {
+        code: string
+        is_automatic?: boolean
+        status?: "active" | "draft" | "inactive"
+        type?: "percentage" | "fixed"
+        value?: number
+        target_rules?: Array<{ attribute: string; operator: string; values: string[] }>
+        rules?: Array<{ attribute: string; operator: string; values: string[] }>
+        starts_at?: Date
+      }
+
+      /** Creates a promotion through the admin API, like the admin dashboard. */
+      async function createPromotion(headers: Record<string, string>, setup: PromotionSetup) {
+        const type = setup.type ?? "percentage"
+        const response = await api.post(
+          "/admin/promotions",
+          {
+            code: setup.code,
+            type: "standard",
+            status: setup.status ?? "active",
+            is_automatic: setup.is_automatic ?? true,
+            application_method: {
+              type,
+              target_type: "items",
+              allocation: "each",
+              max_quantity: 10,
+              value: setup.value ?? 20,
+              ...(type === "fixed" ? { currency_code: "eur" } : {}),
+              target_rules: setup.target_rules ?? [],
+            },
+            rules: setup.rules ?? [],
+            ...(setup.starts_at
+              ? {
+                  campaign: {
+                    name: `Campaign ${setup.code}`,
+                    campaign_identifier: `campaign-${setup.code}`,
+                    starts_at: setup.starts_at.toISOString(),
+                  },
+                }
+              : {}),
+          },
+          { headers }
+        ).catch((error) => {
+          throw new Error(`POST /admin/promotions: ${JSON.stringify(error.response?.data)}`)
+        })
+        await settle()
+        return response.data.promotion.id as string
+      }
+
+      function getStore(query: string) {
+        return api.get(`/store/omnibus/prices?${query}`, {
+          headers: { "x-publishable-api-key": publishableKey },
+        })
+      }
+
+      const productRule = (productId: string) => ({
+        attribute: "items.product.id",
+        operator: "in",
+        values: [productId],
+      })
+
+      it("P1: records an automatic promotion and counts it in the store price", async () => {
+        const { productId, variantIds } = await createProduct()
+        const variantId = variantIds[0]!
+        await seedBase(variantId, [[100, daysAgo(60), null]])
+        const headers = await adminHeaders()
+        const created = new Date()
+        // The campaign started yesterday, but nobody paid its price before it
+        // existed: the history records it from the sync on.
+        const promotionId = await createPromotion(headers, {
+          code: "AUTO20",
+          target_rules: [productRule(productId)],
+          starts_at: daysAgo(1),
+        })
+        const rows = await waitFor(() => promotionRows(productId), (found) => found.length === 1)
+        expect(rows[0]).toMatchObject({
+          promotion_id: promotionId,
+          type: "percentage",
+          value: 20,
+          currency_code: null,
+          valid_to: null,
+        })
+        expect(rows[0]!.valid_from.getTime()).toBeGreaterThanOrEqual(created.getTime() - 1000)
+        const started = rows[0]!.valid_from
+
+        const response = await getStore(`variant_ids=${variantId}&currency_code=eur`)
+        expect(response.data.prices[variantId]).toEqual({
+          current_amount: 80,
+          as_of: started.toISOString(),
+          reference: { amount: 100, label: "full_window" },
+          catalog_amount: 100,
+          promotions: [
+            {
+              promotion_id: promotionId,
+              type: "percentage",
+              value: 20,
+              from: started.toISOString(),
+              to: null,
+            },
+          ],
+          is_reduction: true,
+          discount_percent: 20,
+          savings_amount: 20,
+        })
+
+        // The admin dashboard deactivates a promotion with POST /admin/promotions/:id.
+        await api.post(`/admin/promotions/${promotionId}`, { status: "inactive" }, { headers })
+        await settle()
+        await waitFor(() => promotionRows(productId), (found) => found.every((row) => row.valid_to !== null))
+        const after = await getStore(`variant_ids=${variantId}&currency_code=eur`)
+        expect(after.data.prices[variantId]).toMatchObject({
+          current_amount: 100,
+          catalog_amount: 100,
+          promotions: [],
+          is_reduction: false,
+        })
+      })
+
+      it("P6: a category rule follows the product's categories", async () => {
+        const { productId, variantIds } = await createProduct()
+        const variantId = variantIds[0]!
+        await seedBase(variantId, [[100, daysAgo(60), null]])
+        const headers = await adminHeaders()
+        const category = await api.post(
+          "/admin/product-categories",
+          { name: "Mugs", is_active: true },
+          { headers }
+        )
+        const categoryId = category.data.product_category.id as string
+        await createPromotion(headers, {
+          code: "MUGS10",
+          value: 10,
+          target_rules: [{ attribute: "items.product.categories.id", operator: "in", values: [categoryId] }],
+        })
+        expect(await promotionRows(productId)).toEqual([])
+
+        await api.post(
+          `/admin/product-categories/${categoryId}/products`,
+          { add: [productId] },
+          { headers }
+        )
+        await settle()
+        await waitFor(() => promotionRows(productId), (found) => found.length === 1)
+        const response = await getStore(`variant_ids=${variantId}&currency_code=eur`)
+        expect(response.data.prices[variantId]).toMatchObject({
+          current_amount: 90,
+          catalog_amount: 100,
+          discount_percent: 10,
+        })
+
+        await api.post(
+          `/admin/product-categories/${categoryId}/products`,
+          { remove: [productId] },
+          { headers }
+        )
+        await settle()
+        await waitFor(() => promotionRows(productId), (found) => found.every((row) => row.valid_to !== null))
+        const after = await getStore(`variant_ids=${variantId}&currency_code=eur`)
+        expect(after.data.prices[variantId]).toMatchObject({ current_amount: 100, promotions: [] })
+      })
+
+      it("records public codes only and lists every verdict for the admin", async () => {
+        const { productId } = await createProduct()
+        const headers = await adminHeaders()
+        const group = await createCustomerGroupsWorkflow(container).run({
+          input: { customersData: [{ name: "VIP" }] },
+        })
+        const auto = await createPromotion(headers, {
+          code: "AUTO5",
+          value: 5,
+          target_rules: [productRule(productId)],
+        })
+        const publicCode = await createPromotion(headers, {
+          code: "PUBLIC10",
+          is_automatic: false,
+          value: 10,
+          target_rules: [productRule(productId)],
+        })
+        const secret = await createPromotion(headers, {
+          code: "SECRET30",
+          is_automatic: false,
+          value: 30,
+          target_rules: [productRule(productId)],
+        })
+        const vip = await createPromotion(headers, {
+          code: "VIP15",
+          value: 15,
+          target_rules: [productRule(productId)],
+          rules: [
+            {
+              attribute: "customer.groups.id",
+              operator: "in",
+              values: [group.result[0]!.id],
+            },
+          ],
+        })
+        await createPromotion(headers, { code: "DRAFT50", status: "draft", value: 50 })
+
+        const rows = await waitFor(() => promotionRows(productId), (found) => found.length === 2)
+        expect(rows.map((row) => row.promotion_id).sort()).toEqual([auto, publicCode].sort())
+
+        const anonymous = await api.get("/admin/omnibus/promotions").catch(responseOf)
+        expect(anonymous.status).toBe(401)
+        const response = await api.get("/admin/omnibus/promotions", { headers })
+        expect(response.data.enabled).toBe(true)
+        expect(response.data.promotion_codes).toEqual(["PUBLIC10"])
+        const verdicts = Object.fromEntries(
+          response.data.promotions.map((promotion: { id: string; recorded: boolean; skip: string | null }) => [
+            promotion.id,
+            [promotion.recorded, promotion.skip],
+          ])
+        )
+        expect(verdicts[auto]).toEqual([true, null])
+        expect(verdicts[publicCode]).toEqual([true, null])
+        expect(verdicts[vip]).toEqual([false, "cart_rules"])
+        // A code promotionCodes does not list is not a candidate at all.
+        expect(verdicts[secret]).toBeUndefined()
+        expect(
+          response.data.promotions.some((promotion: { code: string }) => promotion.code === "DRAFT50")
+        ).toBe(false)
+      })
+
+      it("the report checks variants reduced by a promotion", async () => {
+        const { productId, variantIds } = await createProduct()
+        const variantId = variantIds[0]!
+        await seedBase(variantId, [
+          [100, daysAgo(60), daysAgo(5)],
+          [120, daysAgo(5), null],
+        ])
+        const headers = await adminHeaders()
+        await createPromotion(headers, {
+          code: "RAISED10",
+          value: 10,
+          target_rules: [productRule(productId)],
+          starts_at: daysAgo(1),
+        })
+        await waitFor(() => promotionRows(productId), (found) => found.length === 1)
+        const response = await api.get("/admin/omnibus/report", { headers })
+        expect(response.data.issues).toEqual([
+          expect.objectContaining({
+            variant_id: variantId,
+            current_amount: 108,
+            regular_amount: 120,
+            reference: { amount: 100, label: "full_window" },
+          }),
+        ])
       })
     })
   },
