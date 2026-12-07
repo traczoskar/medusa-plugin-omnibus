@@ -4,6 +4,8 @@ EU Omnibus Directive price history for [Medusa v2](https://medusajs.com).
 Records every price change of every variant and serves the lowest price from
 the 30 days before a reduction, ready to show next to a reduced price.
 
+[![npm version](https://img.shields.io/npm/v/medusa-plugin-omnibus.svg)](https://www.npmjs.com/package/medusa-plugin-omnibus)
+[![CI](https://github.com/traczoskar/medusa-plugin-omnibus/actions/workflows/ci.yml/badge.svg)](https://github.com/traczoskar/medusa-plugin-omnibus/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Medusa](https://img.shields.io/badge/medusa-%3E%3D2.23-7c3aed.svg)](https://medusajs.com)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.22-339933.svg)](https://nodejs.org)
@@ -444,8 +446,8 @@ SMOKE_DATABASE_URL=postgres://postgres:postgres@localhost:5433/omnibus_smoke scr
 
 ## Contributing
 
-Issues and pull requests are welcome. Read [AGENTS.md](./AGENTS.md) for the
-project layout and rules, and [SPEC.md](./SPEC.md) before changing any
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md)
+for the setup and the checks, and [SPEC.md](./SPEC.md) before changing any
 rule: every rule needs a scenario and a test.
 
 Report security issues privately, as described in [SECURITY.md](./SECURITY.md).
