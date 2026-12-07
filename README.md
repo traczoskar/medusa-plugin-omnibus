@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/banner.png" alt="medusa-plugin-omnibus: the lowest price from the 30 days before a reduction, for Medusa v2" width="100%">
+
 # medusa-plugin-omnibus
 
 EU Omnibus Directive price history for [Medusa v2](https://medusajs.com).
@@ -9,6 +13,10 @@ the 30 days before a reduction, ready to show next to a reduced price.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Medusa](https://img.shields.io/badge/medusa-%3E%3D2.23-7c3aed.svg)](https://medusajs.com)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.22-339933.svg)](https://nodejs.org)
+
+[Installation](#installation) | [Configuration](#configuration) | [Showing the reference price](#showing-the-reference-price) | [How it is computed](#how-the-reference-price-is-computed) | [FAQ](#faq)
+
+</div>
 
 > [!WARNING]
 > **Not tested in production yet.** The plugin is covered by unit,
