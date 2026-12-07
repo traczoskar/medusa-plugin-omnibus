@@ -119,7 +119,7 @@ export type PromotionDiscount = {
  * Medusa's order: the higher `value` first, then the promotion id so the
  * result never depends on the order rows were read in.
  */
-function byMedusaOrder(left: PromotionDiscount, right: PromotionDiscount): number {
+export function byMedusaOrder(left: PromotionDiscount, right: PromotionDiscount): number {
   return right.value - left.value || left.promotion_id.localeCompare(right.promotion_id)
 }
 

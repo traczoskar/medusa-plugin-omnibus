@@ -26,6 +26,31 @@ function appliedPoints<T extends { valid_from: Date; valid_to: Date | null }>(po
   return points.filter((point) => endTime(point.valid_to) > point.valid_from.getTime())
 }
 
+/** Promotions that ever applied in a currency: without a currency, or in that one. */
+function promotionsIn(promotions: readonly PromotionPoint[], currencyCode: string): PromotionPoint[] {
+  return appliedPoints(promotions).filter(
+    (promotion) => promotion.currency_code === null || promotion.currency_code === currencyCode
+  )
+}
+
+/** Promotions that apply in a currency at `at`. */
+export function promotionsAt(
+  promotions: readonly PromotionPoint[],
+  currencyCode: string,
+  at: Date
+): PromotionPoint[] {
+  const time = at.getTime()
+  return promotionsIn(promotions, currencyCode).filter((promotion) =>
+    covers(promotion.valid_from, promotion.valid_to, time)
+  )
+}
+
+/** Unit price from the price rows in effect at `at`, without promotions. Null when none applies. */
+export function catalogAmountAt(points: readonly HistoryPoint[], at: Date): number | null {
+  const time = at.getTime()
+  return amountOf(points.filter((point) => covers(point.valid_from, point.valid_to, time)))
+}
+
 /**
  * Medusa's order of matching prices: a price with more rules first (a region
  * price before the currency price), then the lower amount.
@@ -76,9 +101,7 @@ export function effectiveTimeline(
   const byStart = appliedPoints(points).sort(
     (left, right) => left.valid_from.getTime() - right.valid_from.getTime()
   )
-  const discounts = appliedPoints(promotions).filter(
-    (promotion) => promotion.currency_code === null || promotion.currency_code === currencyCode
-  )
+  const discounts = promotionsIn(promotions, currencyCode)
   const instants = new Set<number>()
   for (const point of [...byStart, ...discounts]) {
     instants.add(point.valid_from.getTime())

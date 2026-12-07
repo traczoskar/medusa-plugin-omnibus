@@ -4,9 +4,10 @@ import { MedusaError } from "@medusajs/framework/utils"
 import { readOmnibus, type VariantOmnibus } from "../../../../lib/read"
 import { OMNIBUS_MODULE } from "../../../../modules/omnibus"
 import type OmnibusModuleService from "../../../../modules/omnibus/service"
+import { promotionLoader } from "../../../../utils/promotion-loader"
 import { queryOf } from "../../../../utils/query"
 import type { StoreOmnibusPricesQueryType } from "./validators"
-import { loadVisibleVariantIds } from "./visibility"
+import { loadVisibleVariants } from "./visibility"
 
 export type StoreOmnibusPricesResponse = {
   currency_code: string
@@ -16,10 +17,11 @@ export type StoreOmnibusPricesResponse = {
 
 /**
  * Omnibus data for up to 100 variants in one currency: the current unit
- * price, the start of the step that set it, and the reference price for
- * that step (or for `as_of`, when given). With `region_id`, the region's
- * prices count as Medusa prices them for that region. Variants the
- * storefront may not see are left out.
+ * price, the start of the step that set it, the reference price for that
+ * step (or for `as_of`, when given), and the reduction from the reference.
+ * With `promotions` on, recorded promotions count in the current price.
+ * With `region_id`, the region's prices count as Medusa prices them for
+ * that region. Variants the storefront may not see are left out.
  */
 export async function GET(
   req: MedusaStoreRequest<unknown, StoreOmnibusPricesQueryType>,
@@ -34,7 +36,7 @@ export async function GET(
     )
   }
 
-  const visible = await loadVisibleVariantIds(queryOf(req.scope), variant_ids, salesChannelIds)
+  const visible = await loadVisibleVariants(queryOf(req.scope), variant_ids, salesChannelIds)
   const variantIds = variant_ids.filter((id) => visible.has(id))
   const omnibus = req.scope.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
   const options = await omnibus.getOptions()
@@ -47,6 +49,7 @@ export async function GET(
     asOf: as_of ? new Date(as_of) : null,
     load: (ids, since) =>
       omnibus.listHistory({ variant_ids: ids, currency_code, region_id, since }),
+    loadPromotions: options.promotions ? promotionLoader(omnibus, visible) : undefined,
   })
   res.json({ currency_code, prices })
 }

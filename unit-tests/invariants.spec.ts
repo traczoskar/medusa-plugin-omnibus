@@ -1,12 +1,12 @@
 import fc from "fast-check"
 
 import { planKey, type HistoryChanges } from "../src/lib/plan"
-import { omnibusFromTimeline, readOmnibus } from "../src/lib/read"
+import { readOmnibus } from "../src/lib/read"
 import type { DesiredRow, StoredRow } from "../src/lib/scopes"
-import { effectiveTimeline, segmentAt } from "../src/lib/timeline"
+import { effectiveTimeline, segmentAt, type PromotionPoint } from "../src/lib/timeline"
 import type { HistoryPoint, HistorySource } from "../src/lib/types"
 import { omnibusWindow } from "../src/lib/window"
-import { WARSAW, effectiveAmount, resolveOmnibusReference } from "./helpers"
+import { WARSAW, effectiveAmount, omnibusForVariant, resolveOmnibusReference } from "./helpers"
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
@@ -287,7 +287,9 @@ describe("read invariants", () => {
               ),
             }),
           })
-          expect(result.v1).toEqual(omnibusFromTimeline(effectiveTimeline(visible, "eur"), settings))
+          expect(result.v1).toEqual(
+            omnibusForVariant({ ...settings, entries: visible, currencyCode: "eur" })
+          )
         }
       ),
       { numRuns: 2000 }
@@ -334,9 +336,56 @@ describe("read invariants", () => {
           },
         })
         expect(reads).toBeLessThanOrEqual(4)
-        expect(result.v1).toEqual(omnibusFromTimeline(effectiveTimeline(entries, "eur"), settings))
+        expect(result.v1).toEqual(omnibusForVariant({ ...settings, entries, currencyCode: "eur" }))
       }),
       { numRuns: 3000 }
+    )
+  })
+
+  it("N8: with promotions, reading the recent history first gives the result of the whole history", async () => {
+    const promotionArb: fc.Arbitrary<PromotionPoint> = fc
+      .record({
+        id: fc.constantFrom("promo_a", "promo_b"),
+        type: fc.constantFrom("percentage" as const, "fixed" as const),
+        value: fc.integer({ min: 1, max: 60 }),
+        currency: fc.constantFrom(null, "eur", "usd"),
+        fromOffsetH: fc.integer({ min: -120 * 24, max: 24 }),
+        durationH: fc.option(fc.integer({ min: 1, max: 40 * 24 }), { nil: null }),
+      })
+      .map(({ id, type, value, currency, fromOffsetH, durationH }) => {
+        const from = T0 + 90 * DAY + fromOffsetH * HOUR
+        return {
+          promotion_id: id,
+          type,
+          value,
+          currency_code: type === "fixed" ? (currency ?? "eur") : currency,
+          valid_from: new Date(from),
+          valid_to: durationH === null ? null : new Date(from + durationH * HOUR),
+        }
+      })
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(entryArb, { maxLength: 10 }),
+        fc.array(promotionArb, { maxLength: 4 }),
+        fc.integer({ min: 0, max: 200 * 24 }),
+        async (entries, promotions, nowOffsetH) => {
+          const settings = { ...WARSAW, now: new Date(T0 + nowOffsetH * HOUR) }
+          const visible = entries.filter((entry) => entry.region_id === null)
+          const since = <T extends { valid_to: Date | null }>(rows: T[], from: Date | null) =>
+            rows.filter((row) => from === null || end(row) >= from.getTime())
+          const result = await readOmnibus({
+            ...settings,
+            variantIds: ["v1"],
+            currencyCode: "eur",
+            load: async (_ids, from) => ({ v1: since(visible, from) }),
+            loadPromotions: async (_ids, from) => ({ v1: since(promotions, from) }),
+          })
+          expect(result.v1).toEqual(
+            omnibusForVariant({ ...settings, entries: visible, promotions, currencyCode: "eur" })
+          )
+        }
+      ),
+      { numRuns: 2000 }
     )
   })
 })

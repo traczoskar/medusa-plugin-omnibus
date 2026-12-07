@@ -50,7 +50,7 @@ describe("neededFrom", () => {
   })
 })
 
-describe("omnibusFromTimeline", () => {
+describe("variantOmnibus", () => {
   const entries = [
     point(100, "2026-01-01T00:00:00Z", "2026-03-10T08:00:00Z"),
     point(80, "2026-03-10T08:00:00Z"),
@@ -63,6 +63,11 @@ describe("omnibusFromTimeline", () => {
       current_amount: 80,
       as_of: "2026-03-10T08:00:00.000Z",
       reference: { amount: 100, label: "full_window" },
+      catalog_amount: 80,
+      promotions: [],
+      is_reduction: true,
+      discount_percent: 20,
+      savings_amount: 20,
     })
   })
 
@@ -87,7 +92,13 @@ describe("omnibusFromTimeline", () => {
         currencyCode: "eur",
         now: at("2026-03-12T00:00:00Z"),
       })
-    ).toEqual({ current_amount: 100, as_of: "2026-01-01T00:00:00.000Z", reference: null })
+    ).toMatchObject({
+      current_amount: 100,
+      as_of: "2026-01-01T00:00:00.000Z",
+      reference: null,
+      is_reduction: false,
+      discount_percent: null,
+    })
   })
 
   it("S15: a change below the currency's precision is no step", () => {
@@ -106,7 +117,7 @@ describe("omnibusFromTimeline", () => {
   it("S1: returns nulls without history", () => {
     expect(
       omnibusForVariant({ ...WARSAW, entries: [], currencyCode: "eur", now: at("2026-03-12T00:00:00Z") })
-    ).toEqual({ current_amount: null, as_of: null, reference: null })
+    ).toMatchObject({ current_amount: null, as_of: null, reference: null, catalog_amount: null })
   })
 })
 
@@ -172,7 +183,16 @@ describe("readOmnibus", () => {
       omnibusForVariant({ ...WARSAW, entries: stable, currencyCode: "eur", now })
     )
     expect(result.stable!.reference).toEqual({ amount: 120, label: "full_window" })
-    expect(result.unknown).toEqual({ current_amount: null, as_of: null, reference: null })
+    expect(result.unknown).toEqual({
+      current_amount: null,
+      as_of: null,
+      reference: null,
+      catalog_amount: null,
+      promotions: [],
+      is_reduction: false,
+      discount_percent: null,
+      savings_amount: null,
+    })
   })
 
   it("reads the whole history after three reads that do not decide it", async () => {

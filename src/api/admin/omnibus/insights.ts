@@ -5,13 +5,16 @@ import { insightFromTimeline, type VariantPriceInsight } from "../../../lib/insi
 import { readVariants, type ReadSettings } from "../../../lib/read"
 import { OMNIBUS_MODULE } from "../../../modules/omnibus"
 import type OmnibusModuleService from "../../../modules/omnibus/service"
+import { loadVariantProductIds, promotionLoader } from "../../../utils/promotion-loader"
+import { queryOf } from "../../../utils/query"
 
 /** Variants read in one batch. */
 export const INSIGHT_BATCH_SIZE = 200
 
 /**
  * Admin view of each variant in one currency, from bounded reads of its
- * prices of the whole currency (region prices are left out).
+ * prices of the whole currency (region prices are left out) and, with
+ * `promotions` on, of its product's recorded promotions.
  */
 export async function loadInsights(
   container: MedusaContainer,
@@ -20,18 +23,24 @@ export async function loadInsights(
   settings: ReadSettings
 ): Promise<Record<string, VariantPriceInsight>> {
   const omnibus = container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
+  const { promotions } = await omnibus.getOptions()
   const ids = [...new Set(variantIds)]
   const result: Record<string, VariantPriceInsight> = {}
   for (let start = 0; start < ids.length; start += INSIGHT_BATCH_SIZE) {
+    const batchIds = ids.slice(start, start + INSIGHT_BATCH_SIZE)
+    const loadPromotions = promotions
+      ? promotionLoader(omnibus, await loadVariantProductIds(queryOf(container), batchIds))
+      : undefined
     const batch = await readVariants(
       {
         ...settings,
-        variantIds: ids.slice(start, start + INSIGHT_BATCH_SIZE),
+        variantIds: batchIds,
         currencyCode,
         load: (variant_ids, since) =>
           omnibus.listHistory({ variant_ids, currency_code: currencyCode, since }),
+        loadPromotions,
       },
-      (points, segments) => insightFromTimeline(points, segments, currencyCode, settings)
+      (rows) => insightFromTimeline(rows, currencyCode, settings)
     )
     Object.assign(result, batch)
   }

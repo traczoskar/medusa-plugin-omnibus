@@ -1,8 +1,8 @@
 import { covers } from "../src/lib/interval"
 import type { CatalogPrice } from "../src/lib/prices"
-import { omnibusFromTimeline, type ReadSettings, type VariantOmnibus } from "../src/lib/read"
+import { variantOmnibus, type ReadSettings, type VariantOmnibus } from "../src/lib/read"
 import type { DesiredRow, HistoryKey, HistoryScope, StoredRow } from "../src/lib/scopes"
-import { amountOf, effectiveTimeline } from "../src/lib/timeline"
+import { amountOf, effectiveTimeline, type PromotionPoint } from "../src/lib/timeline"
 import type { HistoryPoint, HistorySource, OmnibusReference } from "../src/lib/types"
 import { referenceFromTimeline, type WindowSettings } from "../src/lib/window"
 
@@ -91,9 +91,20 @@ export function resolveOmnibusReference(
 
 /** Omnibus data for one variant from raw history rows. */
 export function omnibusForVariant(
-  args: ReadSettings & { entries: readonly HistoryPoint[]; currencyCode: string }
+  args: ReadSettings & {
+    entries: readonly HistoryPoint[]
+    currencyCode: string
+    promotions?: readonly PromotionPoint[]
+  }
 ): VariantOmnibus {
-  return omnibusFromTimeline(effectiveTimeline(args.entries, args.currencyCode), args)
+  const promotions = args.promotions ?? []
+  return variantOmnibus({
+    points: args.entries,
+    promotions,
+    segments: effectiveTimeline(args.entries, args.currencyCode, promotions),
+    currencyCode: args.currencyCode,
+    settings: args,
+  })
 }
 
 /** Whether a scope owns a key, written from the definition of `HistoryScope`. */

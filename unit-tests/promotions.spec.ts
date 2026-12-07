@@ -6,7 +6,8 @@ import {
 } from "../src/lib/promotions"
 import { omnibusFromTimeline } from "../src/lib/read"
 import { effectiveTimeline, type PromotionPoint } from "../src/lib/timeline"
-import { WARSAW, at, point } from "./helpers"
+import { insightFromHistory } from "../src/lib/insight"
+import { WARSAW, at, omnibusForVariant, point } from "./helpers"
 
 const product: PromotionProduct = {
   id: "prod_1",
@@ -170,5 +171,79 @@ describe("effectiveTimeline with promotions", () => {
     const promotions = [promo(10, "2026-11-27T00:00:00Z", null, { type: "fixed", currency_code: "usd" })]
     expect(effectiveTimeline(rows, "eur", promotions).map((segment) => segment.amount)).toEqual([100])
     expect(effectiveTimeline(rows, "usd", promotions).map((segment) => segment.amount)).toEqual([100, 90])
+  })
+
+  it("reports the catalog price, the promotions and the reduction from the reference", () => {
+    const entries = [point(120, "2026-09-01T00:00:00Z", "2026-11-10T00:00:00Z"), point(100, "2026-11-10T00:00:00Z")]
+    const promotions = [
+      promo(20, "2026-11-27T00:00:00Z", "2026-12-01T00:00:00Z"),
+      promo(5, "2026-11-20T00:00:00Z", null, { promotion_id: "promo_2", type: "fixed", currency_code: "eur" }),
+    ]
+    const result = omnibusForVariant({
+      ...WARSAW,
+      entries,
+      promotions,
+      currencyCode: "eur",
+      now: at("2026-11-28T12:00:00Z"),
+    })
+    // 20% of 100 first (80), then 5 off (75). The step before it was 95.
+    expect(result).toEqual({
+      current_amount: 75,
+      as_of: "2026-11-27T00:00:00.000Z",
+      reference: { amount: 95, label: "full_window" },
+      catalog_amount: 100,
+      promotions: [
+        {
+          promotion_id: "promo_1",
+          type: "percentage",
+          value: 20,
+          from: "2026-11-27T00:00:00.000Z",
+          to: "2026-12-01T00:00:00.000Z",
+        },
+        { promotion_id: "promo_2", type: "fixed", value: 5, from: "2026-11-20T00:00:00.000Z", to: null },
+      ],
+      is_reduction: true,
+      discount_percent: 21,
+      savings_amount: 20,
+    })
+  })
+
+  it("lists no promotion while no price applies", () => {
+    const result = omnibusForVariant({
+      ...WARSAW,
+      entries: [point(100, "2026-12-01T00:00:00Z")],
+      promotions: [promo(20, "2026-11-27T00:00:00Z", null)],
+      currencyCode: "eur",
+      now: at("2026-11-28T12:00:00Z"),
+    })
+    expect(result).toMatchObject({ current_amount: null, catalog_amount: null, promotions: [] })
+  })
+})
+
+describe("insight with promotions", () => {
+  it("counts a promotion as a sale below the regular price", () => {
+    const insight = insightFromHistory(
+      [point(100, "2026-09-01T00:00:00Z")],
+      "eur",
+      { ...WARSAW, now: at("2026-11-28T12:00:00Z") },
+      [
+        {
+          promotion_id: "promo_1",
+          type: "percentage",
+          value: 10,
+          currency_code: null,
+          valid_from: at("2026-11-27T00:00:00Z"),
+          valid_to: null,
+        },
+      ]
+    )
+    expect(insight).toMatchObject({
+      current_amount: 90,
+      catalog_amount: 100,
+      regular_amount: 100,
+      on_sale: true,
+      issue: null,
+      discount_percent: 10,
+    })
   })
 })
