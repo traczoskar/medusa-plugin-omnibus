@@ -22,6 +22,20 @@ export async function loadVariantProductIds(
   return products
 }
 
+/** Ids of the variants of these products, sorted. */
+export async function loadProductVariantIds(
+  query: Query,
+  productIds: readonly string[]
+): Promise<string[]> {
+  if (productIds.length === 0) return []
+  const { data } = await query.graph({
+    entity: "product_variant",
+    fields: ["id"],
+    filters: { product_id: [...productIds] },
+  })
+  return (data as Array<{ id: string }>).map((variant) => variant.id).sort()
+}
+
 /**
  * Reads the promotion rows of each variant's product. A variant whose
  * product is unknown gets none.

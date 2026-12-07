@@ -119,8 +119,8 @@ function toStoredRow(entry: PriceEntry): StoredRow {
  *
  * Use `listHistory`, `listCurrencyCodes`, `listSaleVariantIds`,
  * `listRecordedVariantIds`, `syncHistory`, and for promotions
- * `listPromotionHistory`, `listOpenPromotionIds`, `listPromotionIdsOfCampaigns`
- * and `syncPromotionHistory`.
+ * `listPromotionHistory`, `listOpenPromotionIds`, `listPromotedProductIds`,
+ * `listPromotionIdsOfCampaigns` and `syncPromotionHistory`.
  * The CRUD methods that `MedusaService` generates for the entries skip the
  * locks and the planner, so they can break the history; they exist because
  * Medusa generates them, and are not part of the plugin's API.
@@ -340,6 +340,32 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
       sharedContext
     )
     return [...new Set(entries.map((entry) => entry.promotion_id))].sort()
+  }
+
+  /**
+   * Products with a promotion row in effect now, sorted. With
+   * `currencyCode`, only rows that apply in that currency.
+   */
+  @InjectManager()
+  async listPromotedProductIds(
+    currencyCode?: string | null,
+    @MedusaContext() sharedContext: Context = {}
+  ): Promise<string[]> {
+    const now = await this.currentTime(sharedContext.manager as SqlEntityManager)
+    const conditions: Array<Record<string, unknown>> = [
+      { $or: [{ valid_to: null }, { valid_to: { $gt: now } }] },
+    ]
+    if (currencyCode) {
+      conditions.push({
+        $or: [{ currency_code: null }, { currency_code: currencyCode.toLowerCase() }],
+      })
+    }
+    const entries = await this.omnibusPromotionEntryService_.list(
+      { valid_from: { $lte: now }, $and: conditions },
+      { take: null, select: ["product_id"] },
+      sharedContext
+    )
+    return [...new Set(entries.map((entry) => entry.product_id))].sort()
   }
 
   /** Promotions with any row recorded in one of the campaigns, sorted. */
