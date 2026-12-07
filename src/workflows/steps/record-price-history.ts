@@ -38,7 +38,7 @@ export type RecordPriceHistoryInput = {
 export const recordPriceHistoryStepId = "omnibus-record-price-history"
 
 /** How long a sync waits for another sync of the same scope to finish. */
-const LOCK_TIMEOUT_SECONDS = 60
+export const LOCK_TIMEOUT_SECONDS = 60
 
 type Limit = <T>(job: () => Promise<T>) => Promise<T>
 
@@ -53,7 +53,7 @@ const limiters = new Map<number, Limit>()
  * database connection for each of them, so a limit keeps a burst of events
  * from taking the whole connection pool.
  */
-function syncLimit(max: number | null): Limit {
+export function syncLimit(max: number | null): Limit {
   if (max === null) return unlimited
   let limit = limiters.get(max)
   if (!limit) {

@@ -35,13 +35,13 @@ const PRICE_FIELDS = [
 
 type UnknownRecord = Record<string, unknown>
 
-function asRecord(value: unknown): UnknownRecord | null {
+export function asRecord(value: unknown): UnknownRecord | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as UnknownRecord)
     : null
 }
 
-function readString(record: UnknownRecord | null, key: string): string | null {
+export function readString(record: UnknownRecord | null, key: string): string | null {
   const value = record?.[key]
   return typeof value === "string" && value.length > 0 ? value : null
 }
@@ -55,7 +55,7 @@ function regionOf(rules: unknown): string | null {
   return readString(rule, "value")
 }
 
-function chunks(items: readonly string[]): string[][] {
+export function chunks(items: readonly string[]): string[][] {
   const unique = [...new Set(items.filter(Boolean))]
   const result: string[][] = []
   for (let index = 0; index < unique.length; index += CHUNK) {
