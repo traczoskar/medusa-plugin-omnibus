@@ -20,12 +20,14 @@ import { at } from "./helpers"
 const settings: PromotionSettings = {
   promotionCodes: [],
   taxInclusive: (currencyCode) => currencyCode === "eur",
+  exclusion: { productTags: [], giftCards: false },
 }
 
 function promotion(overrides: Partial<CatalogPromotion> = {}): CatalogPromotion {
   return {
     id: "promo_1",
     code: "BW20",
+    public_code: false,
     is_automatic: true,
     is_tax_inclusive: true,
     type: "standard",
@@ -57,6 +59,8 @@ const product = (id: string, category: string): PromotionProduct => ({
   collection_id: null,
   type_id: null,
   tag_ids: [],
+  is_giftcard: false,
+  tag_values: [],
 })
 
 describe("promotionDecision", () => {
@@ -116,6 +120,15 @@ describe("promotionDecision", () => {
       reason: "code",
     })
   })
+
+  it("counts a code its metadata marks public, without listing it", () => {
+    const marked = promotion({ is_automatic: false, public_code: true })
+    expect(promotionDecision(marked, settings).recorded).toBe(true)
+    expect(promotionDecision({ ...marked, public_code: false }, settings)).toEqual({
+      recorded: false,
+      reason: "code",
+    })
+  })
 })
 
 describe("desiredPromotionRows", () => {
@@ -155,6 +168,16 @@ describe("desiredPromotionRows", () => {
     ["skipped", promotion({ type: "buyget" })],
   ])("wants nothing when %s", (_name, item) => {
     expect(desiredPromotionRows({ promotion: item, products, settings })).toEqual([])
+  })
+  it("wants nothing for a product the options exclude", () => {
+    const tagged = { ...product("prod_c", "pcat_a"), tag_values: ["no-omnibus"] }
+    const giftCard = { ...product("prod_d", "pcat_a"), is_giftcard: true }
+    const rows = desiredPromotionRows({
+      promotion: promotion(),
+      products: [products[0]!, tagged, giftCard],
+      settings: { ...settings, exclusion: { productTags: ["no-omnibus"], giftCards: true } },
+    })
+    expect(rows.map((row) => row.product_id)).toEqual(["prod_a"])
   })
 })
 
@@ -261,10 +284,14 @@ describe("used-up checks", () => {
 
 describe("promotionSettings", () => {
   it("treats a currency without a price preference as tax-exclusive, like Medusa", () => {
-    const fromOptions = promotionSettings(["BW20"], new Map([["eur", true]]))
+    const fromOptions = promotionSettings(
+      { promotionCodes: ["BW20"], excludeProductTags: ["no-omnibus"], excludeGiftCards: true },
+      new Map([["eur", true]])
+    )
     expect(fromOptions.taxInclusive("eur")).toBe(true)
     expect(fromOptions.taxInclusive("usd")).toBe(false)
     expect(fromOptions.promotionCodes).toEqual(["BW20"])
+    expect(fromOptions.exclusion).toEqual({ productTags: ["no-omnibus"], giftCards: true })
   })
 })
 

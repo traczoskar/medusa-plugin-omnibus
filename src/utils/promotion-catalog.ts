@@ -1,12 +1,14 @@
 import { toAmount } from "../lib/money"
 import { asRecord, readString, toCount, toDate } from "../lib/parse"
-import type {
-  CatalogPromotion,
-  ProductSelection,
-  PromotionProduct,
-  PromotionRule,
-  TargetRuleAttribute,
+import {
+  PUBLIC_CODE_METADATA_KEY,
+  type CatalogPromotion,
+  type ProductSelection,
+  type PromotionProduct,
+  type PromotionRule,
+  type TargetRuleAttribute,
 } from "../lib/promotions"
+import { EXCLUSION_FIELDS, exclusionFactsOf } from "./exclusions"
 import { chunks, type Query } from "./query"
 
 /**
@@ -22,6 +24,7 @@ const RULE_FIELDS = ["attribute", "operator", "values.value"]
 const PROMOTION_FIELDS = [
   "id",
   "code",
+  "metadata",
   "is_automatic",
   "is_tax_inclusive",
   "type",
@@ -43,7 +46,15 @@ const PROMOTION_FIELDS = [
   ...RULE_FIELDS.map((field) => `application_method.target_rules.${field}`),
 ]
 
-const PRODUCT_FIELDS = ["id", "discountable", "categories.id", "collection_id", "type_id", "tags.id"]
+const PRODUCT_FIELDS = [
+  "id",
+  "discountable",
+  "categories.id",
+  "collection_id",
+  "type_id",
+  "tags.id",
+  ...EXCLUSION_FIELDS,
+]
 
 function toRules(value: unknown): PromotionRule[] | null {
   if (!Array.isArray(value)) return []
@@ -63,6 +74,11 @@ function toRules(value: unknown): PromotionRule[] | null {
     })
   }
   return rules
+}
+
+/** `true`, or the text "true" that an API client may have stored. */
+function isPublicCodeFlag(value: unknown): boolean {
+  return value === true || value === "true"
 }
 
 function toCatalogPromotion(value: unknown): CatalogPromotion | null {
@@ -111,6 +127,7 @@ function toCatalogPromotion(value: unknown): CatalogPromotion | null {
   return {
     id,
     code: readString(record, "code"),
+    public_code: isPublicCodeFlag(asRecord(record.metadata)?.[PUBLIC_CODE_METADATA_KEY]),
     is_automatic: record.is_automatic === true,
     is_tax_inclusive: record.is_tax_inclusive === true,
     type,
@@ -136,6 +153,7 @@ function toPromotionProduct(value: unknown): PromotionProduct | null {
   if (!record || !id) return null
   return {
     id,
+    ...exclusionFactsOf(record),
     discountable: record.discountable !== false,
     category_ids: idsOf(record.categories),
     collection_id: readString(record, "collection_id"),
@@ -167,15 +185,25 @@ export async function loadPromotions(
 /**
  * Ids of the active promotions that may lower a public price: automatic
  * ones, and those with a code `promotionCodes` counts (every code for
- * `"targeted"`).
+ * `"targeted"`) or that their metadata marks public.
  */
 export async function listCandidatePromotionIds(
   query: Query,
   promotionCodes: readonly string[] | "targeted"
 ): Promise<string[]> {
   const filters: Array<Record<string, unknown>> = [{ status: "active", is_automatic: true }]
-  if (promotionCodes === "targeted") filters.push({ status: "active", is_automatic: false })
-  else if (promotionCodes.length > 0) filters.push({ status: "active", code: [...promotionCodes] })
+  if (promotionCodes === "targeted") {
+    filters.push({ status: "active", is_automatic: false })
+  } else {
+    if (promotionCodes.length > 0) filters.push({ status: "active", code: [...promotionCodes] })
+    // A JSON field filter: Postgres compares the text of the value, so the
+    // text "true" matches as well.
+    filters.push({
+      status: "active",
+      is_automatic: false,
+      metadata: { [PUBLIC_CODE_METADATA_KEY]: true },
+    })
+  }
   const ids = new Set<string>()
   for (const filter of filters) {
     for (let skip = 0; ; skip += PAGE) {

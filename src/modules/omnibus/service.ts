@@ -10,9 +10,12 @@ import {
 import { resolveOptions, type ResolvedOmnibusOptions } from "../../lib/options"
 import {
   isEmptyChanges,
+  noHistoryChanges,
   planPromotionScopes,
   planScopes,
+  syncResultOf,
   type HistoryChanges,
+  type HistorySyncResult,
 } from "../../lib/plan"
 import {
   ownedPromotionRowsFilter,
@@ -45,12 +48,7 @@ type InjectedDependencies = {
   >
 }
 
-export type HistorySyncResult = {
-  dropped: number
-  ended: number
-  extended: number
-  created: number
-}
+export type { HistorySyncResult }
 
 /** Ids with a row in effect now or later, each sorted. */
 export type OpenHistoryIds = {
@@ -104,7 +102,7 @@ function toStoredPromotionRow(entry: PromotionEntry): StoredPromotionRow {
 }
 
 /** The part of a history table's internal service a sync uses. */
-type HistoryTable<Entry, Created> = {
+type HistoryTable<Entry extends HistoryEntry, Created extends { product_id: string }> = {
   list(
     filters: Record<string, unknown>,
     config: { take: null },
@@ -115,8 +113,11 @@ type HistoryTable<Entry, Created> = {
   create(data: Created[], sharedContext: Context): Promise<unknown>
 }
 
+/** What a sync reads of every stored row. */
+type HistoryEntry = { id: string; product_id: string }
+
 /** How one sync reads and plans a history table (see `syncTable_`). */
-type TableSync<Entry, Row, Created> = {
+type TableSync<Entry extends HistoryEntry, Row, Created extends { product_id: string }> = {
   table: HistoryTable<Entry, Created>
   lockKeys: string[]
   /** Every row the sync owns, in the syntax of Medusa's module services. */
@@ -124,8 +125,6 @@ type TableSync<Entry, Row, Created> = {
   toRow: (entry: Entry) => Row
   plan: (rows: Row[], now: Date) => HistoryChanges<Created>
 }
-
-const NO_CHANGES: HistorySyncResult = { dropped: 0, ended: 0, extended: 0, created: 0 }
 
 function toStoredRow(entry: PriceEntry): StoredRow {
   return {
@@ -426,7 +425,7 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
     desired: DesiredPromotionRow[],
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
-    if (scopes.length === 0) return NO_CHANGES
+    if (scopes.length === 0) return noHistoryChanges()
     return await this.syncTable_(
       {
         table: this.omnibusPromotionEntryService_,
@@ -455,7 +454,7 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
     const owned = mergeScopes(scopes)
-    if (owned.length === 0) return NO_CHANGES
+    if (owned.length === 0) return noHistoryChanges()
     return await this.syncTable_(
       {
         table: this.omnibusPriceEntryService_,
@@ -474,7 +473,7 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
    * caller's transaction.
    */
   @InjectTransactionManager()
-  protected async syncTable_<Entry, Row, Created>(
+  protected async syncTable_<Entry extends HistoryEntry, Row, Created extends { product_id: string }>(
     sync: TableSync<Entry, Row, Created>,
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
@@ -488,12 +487,7 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
     )
     const changes = sync.plan(entries.map(sync.toRow), now)
     await this.writeChanges_(sync.table, changes, sharedContext)
-    return {
-      dropped: changes.drop.length,
-      ended: changes.end.length,
-      extended: changes.extend.length,
-      created: changes.create.length,
-    }
+    return syncResultOf(changes, entries)
   }
 
   /**
@@ -502,8 +496,8 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
    * flushed before any row opens.
    */
   @InjectTransactionManager()
-  protected async writeChanges_<Created>(
-    table: HistoryTable<unknown, Created>,
+  protected async writeChanges_<Created extends { product_id: string }>(
+    table: HistoryTable<HistoryEntry, Created>,
     changes: HistoryChanges<Created>,
     @MedusaContext() sharedContext: Context = {}
   ): Promise<void> {

@@ -21,6 +21,8 @@ export type AdminOmnibusProductVariant = {
 
 export type AdminOmnibusProductResponse = {
   product_id: string
+  /** The options leave the product out: it has no history. */
+  excluded: boolean
   window_days: number
   variants: AdminOmnibusProductVariant[]
 }

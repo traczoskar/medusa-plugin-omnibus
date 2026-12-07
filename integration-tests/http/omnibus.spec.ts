@@ -29,6 +29,7 @@ import {
   useShop,
   waitFor,
 } from "./fixtures"
+import { configurationTests } from "./configuration"
 import { promotionTests } from "./promotions"
 
 jest.setTimeout(120_000)
@@ -188,7 +189,13 @@ medusaIntegrationTestRunner({
       })
 
       const { result } = await run
-      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
+      expect(result).toEqual({
+        dropped: 0,
+        ended: 1,
+        extended: 0,
+        created: 1,
+        product_ids: [expect.any(String)],
+      })
       expect((await historyOf(container, variantId)).filter(isOpen)).toEqual([
         expect.objectContaining({ amount: 80 }),
       ])
@@ -609,6 +616,10 @@ medusaIntegrationTestRunner({
 
     describe("promotions", () => {
       promotionTests(suite, shop)
+    })
+
+    describe("configuration", () => {
+      configurationTests(suite, shop)
     })
   },
 })

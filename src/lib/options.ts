@@ -50,10 +50,20 @@ export type OmnibusPluginOptions = {
   /**
    * Promotions applied with a code that also count as public price
    * reductions, because the code is announced to everyone: a list of codes,
-   * or `"targeted"` for every code promotion that targets products. Only
-   * read when `promotions` is true. Default: none.
+   * or `"targeted"` for every code promotion that targets products. A code
+   * promotion with `omnibus_public: true` in its metadata counts too, so
+   * the admin can mark one without a deploy. Only read when `promotions` is
+   * true. Default: none.
    */
   promotionCodes?: string[] | "targeted"
+  /**
+   * Products the plugin leaves out, by the value of a product tag, for
+   * example `["no-omnibus"]`: no history, no promotions, and the store route
+   * leaves their variants out. Default: none.
+   */
+  excludeProductTags?: string[]
+  /** Leave out gift card products, like `excludeProductTags`. Default: false. */
+  excludeGiftCards?: boolean
 }
 
 export type ResolvedOmnibusOptions = {
@@ -67,6 +77,8 @@ export type ResolvedOmnibusOptions = {
   admin: boolean
   promotions: boolean
   promotionCodes: string[] | "targeted"
+  excludeProductTags: string[]
+  excludeGiftCards: boolean
 }
 
 export class OmnibusOptionsError extends Error {
@@ -163,6 +175,15 @@ function readPromotionCodes(value: unknown, problems: string[]): string[] | "tar
   return [...new Set(value.map((code) => code.trim()))]
 }
 
+function readProductTags(value: unknown, problems: string[]): string[] {
+  if (value === undefined) return []
+  if (!isStringArray(value) || value.some((tag) => tag.trim().length === 0)) {
+    problems.push("excludeProductTags must be an array of product tag values")
+    return []
+  }
+  return [...new Set(value.map((tag) => tag.trim()))]
+}
+
 function readFlag(
   name: string,
   value: unknown,
@@ -219,6 +240,8 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     admin: readFlag("admin", raw.admin, problems),
     promotions: readFlag("promotions", raw.promotions, problems, false),
     promotionCodes: readPromotionCodes(raw.promotionCodes, problems),
+    excludeProductTags: readProductTags(raw.excludeProductTags, problems),
+    excludeGiftCards: readFlag("excludeGiftCards", raw.excludeGiftCards, problems, false),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved

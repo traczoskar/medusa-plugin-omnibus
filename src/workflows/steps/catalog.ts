@@ -125,27 +125,30 @@ function toCatalogPriceList(value: unknown): CatalogPriceList | null {
 }
 
 /**
- * Splits variants, asked for by id or by product, into live ones and ones
- * that no longer exist (soft-deleted, or unknown ids). Soft-deleted variants
- * of a product count too. A variant that a product update removed is gone
- * for good, so pass its id: the caller finds it in the history.
+ * Splits variants, asked for by id or by product, into live ones, with their
+ * product, and ones that no longer exist (soft-deleted, or unknown ids).
+ * Soft-deleted variants of a product count too. A variant that a product
+ * update removed is gone for good, so pass its id: the caller finds it in
+ * the history.
  */
 export async function loadVariantStates(
   query: Query,
   filter: { variantIds: readonly string[]; productIds: readonly string[] }
-): Promise<{ live: string[]; removed: string[] }> {
-  const isDeleted = new Map<string, boolean>()
+): Promise<{ live: PriceSetOwner[]; removed: string[] }> {
+  const productOf = new Map<string, string | null>()
   const collect = (data: unknown[]) => {
     for (const entry of data) {
       const record = asRecord(entry)
       const id = readString(record, "id")
-      if (id) isDeleted.set(id, Boolean(record?.deleted_at))
+      const productId = readString(record, "product_id")
+      if (id) productOf.set(id, record?.deleted_at || !productId ? null : productId)
     }
   }
+  const fields = ["id", "product_id", "deleted_at"]
   for (const ids of chunks(filter.variantIds)) {
     const { data } = await query.graph({
       entity: "product_variant",
-      fields: ["id", "deleted_at"],
+      fields,
       filters: { id: ids },
       withDeleted: true,
     })
@@ -154,16 +157,20 @@ export async function loadVariantStates(
   for (const ids of chunks(filter.productIds)) {
     const { data } = await query.graph({
       entity: "product_variant",
-      fields: ["id", "deleted_at"],
+      fields,
       filters: { product_id: ids },
       withDeleted: true,
     })
     collect(data)
   }
-  const live: string[] = []
-  const removed = filter.variantIds.filter((id) => !isDeleted.has(id))
-  for (const [id, deleted] of isDeleted) (deleted ? removed : live).push(id)
-  return { live: live.sort(), removed: [...new Set(removed)].sort() }
+  const live: PriceSetOwner[] = []
+  const removed = filter.variantIds.filter((id) => !productOf.has(id))
+  for (const [id, productId] of productOf) {
+    if (productId === null) removed.push(id)
+    else live.push({ variant_id: id, product_id: productId })
+  }
+  live.sort((left, right) => (left.variant_id < right.variant_id ? -1 : 1))
+  return { live, removed: [...new Set(removed)].sort() }
 }
 
 /**
@@ -237,6 +244,32 @@ async function loadVariantOwners(
     }
   }
   return owners
+}
+
+/** The price lists with a price for any of the variants, with those variants, by list. */
+export async function loadVariantPriceLists(
+  query: Query,
+  variantIds: readonly string[]
+): Promise<Map<string, string[]>> {
+  const owners = await loadVariantOwners(query, variantIds)
+  const variantsByList = new Map<string, Set<string>>()
+  for (const ids of chunks([...owners.keys()])) {
+    const { data } = await query.graph({
+      entity: "price",
+      fields: ["price_list_id", "price_set_id"],
+      filters: { price_set_id: ids, price_list_id: { $ne: null } },
+    })
+    for (const entry of data) {
+      const record = asRecord(entry)
+      const listId = readString(record, "price_list_id")
+      const owner = owners.get(readString(record, "price_set_id") ?? "")
+      if (!listId || !owner) continue
+      const variants = variantsByList.get(listId) ?? new Set<string>()
+      variants.add(owner.variant_id)
+      variantsByList.set(listId, variants)
+    }
+  }
+  return new Map([...variantsByList].map(([listId, ids]) => [listId, [...ids].sort()]))
 }
 
 /** The prices of one price list: all of them, or those of some price sets. */

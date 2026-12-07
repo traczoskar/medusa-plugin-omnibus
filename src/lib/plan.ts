@@ -55,6 +55,44 @@ export function isEmptyChanges(changes: HistoryChanges<unknown>): boolean {
   )
 }
 
+/** What one sync changed. */
+export type HistorySyncResult = {
+  dropped: number
+  ended: number
+  extended: number
+  created: number
+  /** Products whose history changed, sorted. */
+  product_ids: string[]
+}
+
+export function noHistoryChanges(): HistorySyncResult {
+  return { dropped: 0, ended: 0, extended: 0, created: 0, product_ids: [] }
+}
+
+/**
+ * The result of applying `changes` to `rows`, the stored rows they were
+ * planned from.
+ */
+export function syncResultOf(
+  changes: HistoryChanges<{ product_id: string }>,
+  rows: ReadonlyArray<{ id: string; product_id: string }>
+): HistorySyncResult {
+  const touched = new Set([
+    ...changes.drop,
+    ...changes.end.map((row) => row.id),
+    ...changes.extend.map((row) => row.id),
+  ])
+  const productIds = new Set(changes.create.map((row) => row.product_id))
+  for (const row of rows) if (touched.has(row.id)) productIds.add(row.product_id)
+  return {
+    dropped: changes.drop.length,
+    ended: changes.end.length,
+    extended: changes.extend.length,
+    created: changes.create.length,
+    product_ids: [...productIds].sort(),
+  }
+}
+
 function sameInstant(left: Date | null, right: Date | null): boolean {
   if (left === null || right === null) return left === right
   return left.getTime() === right.getTime()

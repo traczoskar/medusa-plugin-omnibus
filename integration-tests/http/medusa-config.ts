@@ -41,6 +41,8 @@ module.exports = defineConfig({
         reconcileSchedule: "15 3 * * *",
         promotions: true,
         promotionCodes: ["PUBLIC10"],
+        excludeProductTags: ["no-omnibus"],
+        excludeGiftCards: true,
       },
     },
   ],

@@ -1,6 +1,7 @@
 import type { MedusaResponse, MedusaStoreRequest } from "@medusajs/framework/http"
 import { MedusaError } from "@medusajs/framework/utils"
 
+import { exclusionOf } from "../../../../lib/exclusions"
 import { readOmnibus, type VariantOmnibus } from "../../../../lib/read"
 import { OMNIBUS_MODULE } from "../../../../modules/omnibus"
 import type OmnibusModuleService from "../../../../modules/omnibus/service"
@@ -11,7 +12,10 @@ import { loadVisibleVariants } from "./visibility"
 
 export type StoreOmnibusPricesResponse = {
   currency_code: string
-  /** Only variants of published products in the key's sales channels. */
+  /**
+   * Only variants of published products in the key's sales channels that
+   * the options do not exclude.
+   */
   prices: Record<string, VariantOmnibus>
 }
 
@@ -21,7 +25,8 @@ export type StoreOmnibusPricesResponse = {
  * step (or for `as_of`, when given), and the reduction from the reference.
  * With `promotions` on, recorded promotions count in the current price.
  * With `region_id`, the region's prices count as Medusa prices them for
- * that region. Variants the storefront may not see are left out.
+ * that region. Variants the storefront may not see, and those of excluded
+ * products, are left out.
  */
 export async function GET(
   req: MedusaStoreRequest<unknown, StoreOmnibusPricesQueryType>,
@@ -36,10 +41,15 @@ export async function GET(
     )
   }
 
-  const visible = await loadVisibleVariants(queryOf(req.scope), variant_ids, salesChannelIds)
-  const variantIds = variant_ids.filter((id) => visible.has(id))
   const omnibus = req.scope.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
   const options = await omnibus.getOptions()
+  const visible = await loadVisibleVariants(
+    queryOf(req.scope),
+    variant_ids,
+    salesChannelIds,
+    exclusionOf(options)
+  )
+  const variantIds = variant_ids.filter((id) => visible.has(id))
   const prices = await readOmnibus({
     variantIds,
     currencyCode: currency_code,

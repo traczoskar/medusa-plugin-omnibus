@@ -9,7 +9,9 @@ import type {
 import { ContainerRegistrationKeys, Modules, OrderWorkflowEvents } from "@medusajs/framework/utils"
 
 import { config as reconcileJobConfig } from "../../src/jobs/medusa-plugin-omnibus-reconcile"
-import { loadSelectedProducts } from "../../src/utils/promotion-catalog"
+import { PUBLIC_CODE_METADATA_KEY } from "../../src/lib/promotions"
+import { listCandidatePromotionIds, loadSelectedProducts } from "../../src/utils/promotion-catalog"
+import { queryOf } from "../../src/utils/query"
 import { recordAll } from "../../src/utils/record-all"
 import { recordAllPromotions } from "../../src/utils/record-all-promotions"
 import { daysAgo, isOpen, omnibus, responseOf, seedHistory, type Shop, waitFor } from "./fixtures"
@@ -408,6 +410,46 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
     // Back on, the next full sync opens the row again.
     await recordAllPromotions(container)
     expect((await promotionRows(productId)).filter(isOpen)).toHaveLength(1)
+  })
+
+  it("P13: a code promotion its metadata marks public counts like a listed code", async () => {
+    const { productId, variantIds } = await createProduct()
+    const variantId = variantIds[0]!
+    await seedHistory(container, variantId, [[100, daysAgo(60), null]])
+    const headers = await adminHeaders()
+    const promotionId = await createPromotion(headers, {
+      code: "MARKED15",
+      is_automatic: false,
+      value: 15,
+      target_rules: [productRule(productId)],
+    })
+    expect(await promotionRows(productId)).toEqual([])
+
+    // What Medusa's metadata editor sends for the text "true".
+    await api.post(
+      `/admin/promotions/${promotionId}`,
+      { metadata: { [PUBLIC_CODE_METADATA_KEY]: true } },
+      { headers }
+    )
+    await settle()
+    expect((await promotionRows(productId)).filter(isOpen)).toEqual([
+      expect.objectContaining({ promotion_id: promotionId, value: 15 }),
+    ])
+    const response = await storePrices(`variant_ids=${variantId}&currency_code=eur`)
+    expect(response.data.prices[variantId]).toMatchObject({ current_amount: 85, discount_percent: 15 })
+    // The full sync finds it too, and a value an API client stored as text.
+    const textId = await createPromotion(headers, {
+      code: "MARKEDTEXT",
+      is_automatic: false,
+      target_rules: [productRule(productId)],
+    })
+    await api.post(
+      `/admin/promotions/${textId}`,
+      { metadata: { [PUBLIC_CODE_METADATA_KEY]: "true" } },
+      { headers }
+    )
+    const candidates = await listCandidatePromotionIds(queryOf(container), ["PUBLIC10"])
+    expect(candidates).toEqual(expect.arrayContaining([promotionId, textId]))
   })
 
   it("runs one full sync at a time", async () => {

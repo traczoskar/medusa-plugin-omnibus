@@ -53,7 +53,7 @@ export async function GET(
     loadTaxInclusiveCurrencies(query),
     omnibus.listOpenPromotionIds(),
   ])
-  const settings = promotionSettings(options.promotionCodes, taxInclusive)
+  const settings = promotionSettings(options, taxInclusive)
   const recorded = new Set(open)
   const active = [...(await loadPromotions(query, ids)).values()]
   active.sort(

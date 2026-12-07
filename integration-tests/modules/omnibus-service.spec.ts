@@ -88,6 +88,8 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         admin: true,
         promotions: false,
         promotionCodes: [],
+        excludeProductTags: [],
+        excludeGiftCards: false,
       })
     })
 
@@ -95,7 +97,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       await sync([BASE], [base(100)], "2026-03-01T10:00:00Z")
       await sync([BASE], [base(100)], "2026-03-05T10:00:00Z")
       const result = await sync([BASE], [base(80)], "2026-03-10T10:00:00Z")
-      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
+      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1, product_ids: ["prod_1"] })
       expect(await rows()).toEqual([
         expect.objectContaining({ amount: 100, valid_from: "2026-03-01T10:00:00.000Z", valid_to: "2026-03-10T10:00:00.000Z" }),
         expect.objectContaining({ amount: 80, valid_from: "2026-03-10T10:00:00.000Z", valid_to: null }),
@@ -151,6 +153,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         ended: 0,
         extended: 1,
         created: 0,
+        product_ids: ["prod_1"],
       })
       const live = (await rows()).filter((entry) => !entry.deleted)
       expect(live).toEqual([expect.objectContaining({ valid_from: "2026-03-01T10:00:00.000Z", valid_to: null })])
@@ -316,12 +319,14 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
           ended: 0,
           extended: 0,
           created: 1,
+          product_ids: ["prod_1"],
         })
         expect(await syncPromotion([planned], "2026-11-28T10:00:00Z")).toEqual({
           dropped: 0,
           ended: 0,
           extended: 0,
           created: 0,
+          product_ids: [],
         })
         expect(await syncPromotion([], "2026-11-29T10:00:00Z")).toMatchObject({ ended: 1 })
 

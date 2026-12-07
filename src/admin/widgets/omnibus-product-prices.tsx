@@ -120,6 +120,11 @@ const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminPr
         <Text size="small" className="px-6 py-4 text-ui-fg-error">
           Could not load the price history: {error}
         </Text>
+      ) : data?.excluded ? (
+        <Text size="small" className="px-6 py-4 text-ui-fg-subtle">
+          Left out by the plugin options (excludeProductTags or excludeGiftCards): no history is
+          recorded, and the store route leaves its variants out.
+        </Text>
       ) : rows.length === 0 ? (
         <Text size="small" className="px-6 py-4 text-ui-fg-subtle">
           No recorded prices yet. They appear after the next price change or full sync.

@@ -2,6 +2,7 @@ import type { ILockingModule } from "@medusajs/framework/types"
 import { Modules } from "@medusajs/framework/utils"
 import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk"
 
+import { noHistoryChanges } from "../../lib/plan"
 import { promotionLockKeys, type PromotionScope } from "../../lib/promotion-scopes"
 import {
   desiredPromotionRows,
@@ -13,7 +14,6 @@ import {
 } from "../../lib/promotions"
 import { OMNIBUS_MODULE } from "../../modules/omnibus"
 import type OmnibusModuleService from "../../modules/omnibus/service"
-import type { HistorySyncResult } from "../../modules/omnibus/service"
 import {
   listCampaignPromotionIds,
   listCandidatePromotionIds,
@@ -22,6 +22,7 @@ import {
   loadSelectedProducts,
   loadTaxInclusiveCurrencies,
 } from "../../utils/promotion-catalog"
+import { emitPricesUpdated } from "../../utils/events"
 import { queryOf, type Query } from "../../utils/query"
 import { LOCK_TIMEOUT_SECONDS, syncLimit } from "./record-price-history"
 
@@ -38,8 +39,6 @@ export type RecordPromotionHistoryInput = {
 }
 
 export const recordPromotionHistoryStepId = "omnibus-record-promotion-history"
-
-const NOTHING: HistorySyncResult = { dropped: 0, ended: 0, extended: 0, created: 0 }
 
 type Context = { omnibus: OmnibusModuleService; query: Query }
 
@@ -131,8 +130,9 @@ async function desiredRowsOf(
  * With option `promotions` off, no promotion applies: the touched rows end
  * and nothing new is read from the catalog.
  *
- * Holds Medusa's lock on each promotion while it reads and writes, like
- * `recordPriceHistoryStep`. No compensation, for the same reason.
+ * Holds Medusa's lock on each promotion while it reads and writes, and emits
+ * `omnibus.prices.updated`, like `recordPriceHistoryStep`. No compensation,
+ * for the same reason.
  */
 export const recordPromotionHistoryStep = createStep(
   recordPromotionHistoryStepId,
@@ -141,7 +141,7 @@ export const recordPromotionHistoryStep = createStep(
     const options = await omnibus.getOptions()
     const context: Context = { omnibus, query: queryOf(container) }
     const settings = options.promotions
-      ? promotionSettings(options.promotionCodes, await loadTaxInclusiveCurrencies(context.query))
+      ? promotionSettings(options, await loadTaxInclusiveCurrencies(context.query))
       : null
 
     const whole = await wholePromotionIds(input, options.promotions, context)
@@ -156,7 +156,7 @@ export const recordPromotionHistoryStep = createStep(
         .sort()
         .map((id) => ({ promotion_id: id, product_ids: productIds })),
     ]
-    if (scopes.length === 0) return new StepResponse(NOTHING)
+    if (scopes.length === 0) return new StepResponse(noHistoryChanges())
 
     const locking = container.resolve<ILockingModule>(Modules.LOCKING)
     const result = await syncLimit(options.maxConcurrentSyncs)(() =>
@@ -172,6 +172,7 @@ export const recordPromotionHistoryStep = createStep(
         { timeout: LOCK_TIMEOUT_SECONDS }
       )
     )
+    await emitPricesUpdated(container, result)
     return new StepResponse(result)
   }
 )

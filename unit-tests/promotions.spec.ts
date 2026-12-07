@@ -23,6 +23,8 @@ const product: PromotionProduct = {
   collection_id: "pcol_1",
   type_id: null,
   tag_ids: [],
+  is_giftcard: false,
+  tag_values: [],
 }
 
 const rule = (attribute: string, operator: string, values: string[]) => ({
@@ -256,10 +258,15 @@ describe("insight with promotions", () => {
 })
 
 describe("productSelection", () => {
-  const settings = { promotionCodes: [] as string[], taxInclusive: () => false }
+  const settings = {
+    promotionCodes: [] as string[],
+    taxInclusive: () => false,
+    exclusion: { productTags: [], giftCards: false },
+  }
   const promotionWith = (target_rules: PromotionRule[], overrides: Partial<CatalogPromotion> = {}) => ({
     id: "promo_1",
     code: "AUTO",
+    public_code: false,
     is_automatic: true,
     is_tax_inclusive: false,
     type: "standard",
@@ -328,6 +335,8 @@ describe("productSelection", () => {
       collection_id: fc.option(ids, { nil: null }),
       type_id: fc.option(ids, { nil: null }),
       tag_ids: fc.uniqueArray(ids, { maxLength: 3 }),
+      is_giftcard: fc.constant(false),
+      tag_values: fc.constant([] as string[]),
     })
     fc.assert(
       fc.property(fc.array(targetRule, { maxLength: 3 }), arbitraryProduct, (rules, item) => {

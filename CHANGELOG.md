@@ -26,6 +26,15 @@ version may change the public API.
   `"30 2 * * *"` by default, checked with `cron-parser` like Medusa's
   scheduler does. `cron-parser` is the plugin's first runtime dependency,
   in the same major version Medusa uses.
+- Options `excludeProductTags` and `excludeGiftCards`: products with one of
+  the tag values, or gift cards, get no history, and the store route
+  leaves their variants out. The product widget says when a product is
+  left out.
+- A code promotion with `omnibus_public: true` in its metadata counts like
+  a code in `promotionCodes`, so the admin can mark one without a deploy.
+- Event `omnibus.prices.updated` with `{ product_ids }` after a sync
+  changes the history, to refresh storefront caches. `OmnibusEvents` is
+  exported from `medusa-plugin-omnibus/modules/omnibus`.
 - A subscriber to `order.placed` that ends the rows of promotions whose
   limit or campaign budget the order used up.
 - Workflow `recordPromotionHistoryWorkflow`, module methods

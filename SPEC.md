@@ -95,6 +95,16 @@ precision are one step.
   `db:migrate` after installation, every day (option `reconcile`), and on
   `POST /admin/omnibus/reconcile`. A failed batch does not stop the rest;
   a failure to read the ids stops the sync.
+- A product the options exclude (`excludeProductTags`, `excludeGiftCards`)
+  wants no rows: a sync of one of its variants owns every row of the
+  variant, so they all end, and a price list sync leaves its prices out.
+  The sync decides it under the locks, when it reads the prices. The
+  store route leaves its variants out. When the options exclude products,
+  a variant without a row in effect also syncs the price lists that price
+  it, so a product that is no longer excluded gets its sale prices back.
+- A sync that changes rows emits `omnibus.prices.updated` with the
+  products of the changed rows after the write, in messages of at most
+  500 products.
 
 ## Reference rules
 
@@ -150,6 +160,9 @@ reference whenever it does.
 | S33 | Two reductions on one day: 100, then 70 at 09:00, then 60 at 15:00 | at the 60 step the reference is 70 |
 | S34 | A variant or price list deleted without an event *(integration)* | the next full sync ends its open rows |
 | S35 | A price list with a `starts_at` or `ends_at` that cannot be read | treated as missing: its rows stop applying |
+| S36 | A product on a sale list gets a tag in `excludeProductTags`, then loses it *(integration)* | its base, sale and promotion rows end and the store leaves it out; without the tag its base and sale prices are recorded again at once |
+| S37 | A gift card with `excludeGiftCards` *(integration)* | no history |
+| S38 | A price list price added, then the same variant synced with no change *(integration)* | one `omnibus.prices.updated` for its product; none for the sync without a change |
 
 ## Promotions
 
@@ -160,7 +173,8 @@ counts, so a sync ends the open promotion rows it touches.
   half-open interval, with its type (`percentage` or `fixed`), value and
   currency (`null` for a percentage, which applies in every currency).
 - A promotion counts when it is `active`, has budget left, and is automatic
-  or has a code `promotionCodes` counts. It is left out when its discount of
+  or has a code `promotionCodes` counts or its metadata marks public
+  (`omnibus_public: true`). It is left out when its discount of
   one unit depends on the cart or the customer: cart rules, buy-get,
   shipping, a campaign budget per customer, a fixed amount across the
   cart, `allocation: once`, a target rule the plugin cannot evaluate, or a
@@ -189,6 +203,8 @@ counts, so a sync ends the open promotion rows it touches.
 | P10 | A promotion for a customer group *(integration)* | left out, with reason `cart_rules` |
 | P11 | An order with a private code spends the budget of a campaign that also has an automatic promotion *(integration)* | on `order.placed`, the automatic promotion's rows end |
 | P12 | Option `promotions` turned off *(integration)* | the full sync ends every open row; turned on again, it opens them again |
+| P13 | A code promotion not in `promotionCodes`, then marked `omnibus_public: true` *(integration)* | no row, then a row from the update on |
+| P14 | A product the options exclude *(integration, in S36)* | no promotion row, like a product that is not discountable |
 
 ## Invariants
 

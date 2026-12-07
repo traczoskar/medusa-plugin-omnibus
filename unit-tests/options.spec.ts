@@ -13,6 +13,8 @@ describe("resolveOptions", () => {
       admin: true,
       promotions: false,
       promotionCodes: [],
+      excludeProductTags: [],
+      excludeGiftCards: false,
     })
   })
 
@@ -34,6 +36,8 @@ describe("resolveOptions", () => {
         admin: false,
         promotions: true,
         promotionCodes: [" BW20 ", "BW20", "WELCOME"],
+        excludeProductTags: [" no-omnibus ", "no-omnibus", "service"],
+        excludeGiftCards: true,
       })
     ).toEqual({
       currencies: ["eur", "pln"],
@@ -46,6 +50,8 @@ describe("resolveOptions", () => {
       admin: false,
       promotions: true,
       promotionCodes: ["BW20", "WELCOME"],
+      excludeProductTags: ["no-omnibus", "service"],
+      excludeGiftCards: true,
     })
     expect(
       resolveOptions({ timeZone: "UTC", promotions: true, promotionCodes: "targeted" }).promotionCodes
@@ -70,12 +76,14 @@ describe("resolveOptions", () => {
         admin: "no",
         promotions: 1,
         promotionCodes: ["", 5],
+        excludeProductTags: [" "],
+        excludeGiftCards: "yes",
       })
     } catch (caught) {
       error = caught
     }
     expect(error).toBeInstanceOf(OmnibusOptionsError)
-    expect((error as OmnibusOptionsError).problems).toHaveLength(10)
+    expect((error as OmnibusOptionsError).problems).toHaveLength(12)
   })
 
   it("takes a cron expression of 5 or 6 fields as the schedule", () => {

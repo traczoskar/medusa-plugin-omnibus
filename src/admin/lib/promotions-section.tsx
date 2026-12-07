@@ -6,7 +6,7 @@ import { useAdminGet } from "./use-admin-get"
 
 const SKIP_LABELS: Record<PromotionSkip, string> = {
   inactive: "Is not active",
-  code: "Its code is not in promotionCodes",
+  code: "Its code is not in promotionCodes and its metadata does not set omnibus_public",
   buyget: "Buy X get Y depends on the cart",
   shipping: "Discounts shipping, not products",
   cart_rules: "Has conditions on the cart or the customer",

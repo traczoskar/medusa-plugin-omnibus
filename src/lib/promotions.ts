@@ -1,4 +1,6 @@
+import { exclusionOf, isExcluded, type ExclusionFacts, type ProductExclusion } from "./exclusions"
 import { currencyFractionDigits } from "./money"
+import type { ResolvedOmnibusOptions } from "./options"
 
 /**
  * Product attributes a promotion's target rules can test, as Medusa names
@@ -29,7 +31,7 @@ export type PromotionRule = {
  * What a target rule can see of a product. Categories are the product's
  * own categories, without their parents, as in a Medusa cart.
  */
-export type PromotionProduct = {
+export type PromotionProduct = ExclusionFacts & {
   id: string
   discountable: boolean
   category_ids: readonly string[]
@@ -163,10 +165,18 @@ export function applyPromotions(
   return Math.max(roundToCurrency(remaining, currencyCode), 0)
 }
 
+/**
+ * The metadata key that marks a code promotion as public, like a code that
+ * `promotionCodes` lists. Medusa's admin stores the text "true" as `true`.
+ */
+export const PUBLIC_CODE_METADATA_KEY = "omnibus_public"
+
 /** A promotion as the plugin reads it from Medusa. */
 export type CatalogPromotion = {
   id: string
   code: string | null
+  /** `metadata.omnibus_public` is true. */
+  public_code: boolean
   is_automatic: boolean
   is_tax_inclusive: boolean
   type: string
@@ -196,7 +206,8 @@ export type CatalogPromotion = {
  *
  * - `inactive`: its status is not `active`;
  * - `used_up`: its limit or its campaign's spend or usage budget is used up;
- * - `code`: applied with a code that `promotionCodes` does not list;
+ * - `code`: applied with a code that `promotionCodes` does not list and
+ *   its metadata does not mark public;
  * - `buyget`: a buy-get offer, which depends on what else is in the cart;
  * - `shipping`: a discount on shipping, not on a product;
  * - `cart_rules`: it has conditions on the cart or the customer (customer
@@ -231,6 +242,8 @@ export type PromotionSettings = {
   promotionCodes: readonly string[] | "targeted"
   /** Whether the prices of a currency include tax, from Medusa's price preferences. */
   taxInclusive: (currencyCode: string) => boolean
+  /** Products that get no promotion rows. */
+  exclusion: ProductExclusion
 }
 
 /**
@@ -238,16 +251,21 @@ export type PromotionSettings = {
  * price preference. Like Medusa, a currency without one excludes tax.
  */
 export function promotionSettings(
-  promotionCodes: PromotionSettings["promotionCodes"],
+  options: Pick<
+    ResolvedOmnibusOptions,
+    "promotionCodes" | "excludeProductTags" | "excludeGiftCards"
+  >,
   taxInclusiveByCurrency: ReadonlyMap<string, boolean>
 ): PromotionSettings {
   return {
-    promotionCodes,
+    promotionCodes: options.promotionCodes,
+    exclusion: exclusionOf(options),
     taxInclusive: (currencyCode) => taxInclusiveByCurrency.get(currencyCode) ?? false,
   }
 }
 
 function isPublicCode(promotion: CatalogPromotion, settings: PromotionSettings): boolean {
+  if (promotion.public_code) return true
   if (settings.promotionCodes === "targeted") {
     return (
       promotion.application_method?.target_type === "items" &&
@@ -373,9 +391,10 @@ export function promotionKeyOf(key: PromotionKey): string {
 }
 
 /**
- * The rows a promotion should have: one per product it applies to, over its
- * interval. A promotion that is missing or not recorded (see
- * `promotionDecision`) wants none, so its rows stop applying.
+ * The rows a promotion should have: one per product it applies to and the
+ * options do not exclude, over its interval. A promotion that is missing or
+ * not recorded (see `promotionDecision`) wants none, so its rows stop
+ * applying.
  */
 export function desiredPromotionRows(args: {
   promotion: CatalogPromotion | null
@@ -389,7 +408,10 @@ export function desiredPromotionRows(args: {
   const rules = promotion.application_method?.target_rules ?? []
   const interval = promotionInterval(promotion)
   return args.products
-    .filter((product) => matchesTargetRules(product, rules))
+    .filter(
+      (product) =>
+        matchesTargetRules(product, rules) && !isExcluded(product, args.settings.exclusion)
+    )
     .map((product) => ({
       promotion_id: promotion.id,
       product_id: product.id,
