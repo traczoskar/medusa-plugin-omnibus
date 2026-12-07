@@ -293,4 +293,50 @@ describe("read invariants", () => {
       { numRuns: 2000 }
     )
   })
+
+  it("N7: also when equal prices merge into steps that started long ago", async () => {
+    // Back-to-back rows of two amounts over years: equal neighbours merge, so
+    // each read can find an earlier step start and read again.
+    const chainArb = fc.array(
+      fc.record({
+        amount: fc.constantFrom(10, 20),
+        days: fc.integer({ min: 1, max: 200 }),
+        gapDays: fc.constantFrom(0, 0, 0, 3),
+      }),
+      { minLength: 1, maxLength: 10 }
+    )
+    await fc.assert(
+      fc.asyncProperty(chainArb, fc.integer({ min: 0, max: 400 }), async (chain, nowDays) => {
+        const entries: HistoryPoint[] = []
+        let from = T0
+        chain.forEach((link, index) => {
+          from += link.gapDays * DAY
+          const to = from + link.days * DAY
+          const last = index === chain.length - 1
+          entries.push({
+            amount: link.amount,
+            valid_from: new Date(from),
+            valid_to: last ? null : new Date(to),
+            source: "base",
+            region_id: null,
+          })
+          from = to
+        })
+        const settings = { timeZone: "Europe/Warsaw", windowDays: 30, now: new Date(from + nowDays * DAY) }
+        let reads = 0
+        const result = await readOmnibus({
+          ...settings,
+          variantIds: ["v1"],
+          currencyCode: "eur",
+          load: async (_ids, since) => {
+            reads += 1
+            return { v1: entries.filter((entry) => since === null || end(entry) >= since.getTime()) }
+          },
+        })
+        expect(reads).toBeLessThanOrEqual(4)
+        expect(result.v1).toEqual(omnibusFromTimeline(effectiveTimeline(entries, "eur"), settings))
+      }),
+      { numRuns: 3000 }
+    )
+  })
 })

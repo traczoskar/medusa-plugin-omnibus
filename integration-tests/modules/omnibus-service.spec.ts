@@ -48,11 +48,16 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
   testSuite: ({ service, medusaApp }) => {
     /** Syncs as if the database clock showed `now`. */
     function sync(scopes: HistoryScope[], rows: DesiredRow[], now: string) {
+      setClock(now)
+      return service.syncHistory(scopes, rows)
+    }
+
+    /** Moves the database clock that the module reads. */
+    function setClock(now: string) {
       const instance = medusaApp.modules[OMNIBUS_MODULE] as unknown as {
         currentTime(): Promise<Date>
       }
       jest.spyOn(instance, "currentTime").mockResolvedValue(at(now))
-      return service.syncHistory(scopes, rows)
     }
 
     async function rows() {
@@ -78,6 +83,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         windowDays: 30,
         priceListTypes: ["sale", "override"],
         maxConcurrentSyncs: null,
+        reconcile: true,
       })
     })
 
@@ -163,6 +169,29 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       await sync([{ kind: "variant", variant_id: "variant_2" }], [], "2026-03-05T10:00:00Z")
       expect(await service.listRecordedVariantIds(["prod_1"])).toEqual(["variant_1"])
       expect(await service.listRecordedVariantIds([])).toEqual([])
+    })
+
+    it("lists the variants and price lists with a price in effect now or later", async () => {
+      const ended = { kind: "price_list", price_list_id: "plist_2", variant_ids: null } as const
+      const future = { kind: "price_list", price_list_id: "plist_3", variant_ids: null } as const
+      await sync(
+        [BASE, LIST, ended, future, { kind: "base", variant_id: "variant_2" }],
+        [
+          base(100),
+          sale(70, null, "2026-04-01T00:00:00Z"),
+          sale(60, null, "2026-03-03T00:00:00Z", { price_list_id: "plist_2" }),
+          sale(50, "2026-05-01T00:00:00Z", null, { price_list_id: "plist_3" }),
+          base(100, { variant_id: "variant_2" }),
+        ],
+        "2026-03-01T10:00:00Z"
+      )
+      // The future list goes away before it starts: its row is soft-deleted.
+      await sync([future, { kind: "variant", variant_id: "variant_2" }], [], "2026-03-02T10:00:00Z")
+      setClock("2026-03-05T10:00:00Z")
+      expect(await service.listOpenHistoryIds()).toEqual({
+        variant_ids: ["variant_1"],
+        price_list_ids: ["plist_1"],
+      })
     })
 
     it("syncs only the variants of a partial list scope", async () => {

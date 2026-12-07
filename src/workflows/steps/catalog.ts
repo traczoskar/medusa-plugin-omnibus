@@ -1,6 +1,14 @@
 import { toAmount } from "../../lib/money"
 import { toCount, toDate } from "../../lib/parse"
-import type { CatalogPrice, CatalogPriceList, CatalogVariant, PriceSetOwner } from "../../lib/prices"
+import {
+  publicPriceListType,
+  type CatalogPrice,
+  type CatalogPriceList,
+  type CatalogVariant,
+  type PriceSetOwner,
+} from "../../lib/prices"
+import type { HistoryScope } from "../../lib/scopes"
+import type { PriceListType } from "../../lib/types"
 import type { Query } from "../../utils/query"
 
 /**
@@ -106,11 +114,28 @@ function toCatalogVariant(value: unknown): CatalogVariant | null {
   }
 }
 
+/** Set, but not a date the plugin can read. */
+function isUnreadableDate(value: unknown): boolean {
+  return value !== null && value !== undefined && toDate(value) === null
+}
+
+/**
+ * A list with a date the plugin cannot read is dropped: guessing when it
+ * applies could record a price nobody paid, so its rows stop applying.
+ */
 function toCatalogPriceList(value: unknown): CatalogPriceList | null {
   const record = asRecord(value)
   const id = readString(record, "id")
   const rulesCount = toCount(record?.rules_count)
-  if (!record || !id || rulesCount === null) return null
+  if (
+    !record ||
+    !id ||
+    rulesCount === null ||
+    isUnreadableDate(record.starts_at) ||
+    isUnreadableDate(record.ends_at)
+  ) {
+    return null
+  }
   return {
     id,
     type: readString(record, "type"),
@@ -118,7 +143,8 @@ function toCatalogPriceList(value: unknown): CatalogPriceList | null {
     starts_at: toDate(record.starts_at),
     ends_at: toDate(record.ends_at),
     rules_count: rulesCount,
-    prices: toCatalogPrices(record.prices),
+    // Prices are read apart from the list (see `loadPriceListScopes`).
+    prices: [],
   }
 }
 
@@ -164,7 +190,10 @@ export async function loadVariantStates(
   return { live: live.sort(), removed: [...new Set(removed)].sort() }
 }
 
-/** Live variants with every price of their price sets. */
+/**
+ * Live variants with the base prices of their price sets. Medusa's variant
+ * `prices` field leaves out the prices of price lists.
+ */
 export async function loadVariants(
   query: Query,
   variantIds: readonly string[]
@@ -189,84 +218,75 @@ export async function loadVariants(
   return variants
 }
 
-/** A price list to read: all of its prices, or only those of some price sets. */
-export type PriceListRead = {
-  price_list_id: string
-  price_set_ids: readonly string[] | null
-}
-
-/**
- * Price lists with the prices asked for. A list read for some price sets
- * loads only their prices, so one changed price never loads a whole list.
- * Deleted and unknown ids are absent.
- */
-export async function loadPriceLists(
+/** Price lists by id, without prices. Deleted and unknown ids are absent. */
+async function readPriceLists(
   query: Query,
-  reads: readonly PriceListRead[]
+  priceListIds: readonly string[]
 ): Promise<Map<string, CatalogPriceList>> {
   const lists = new Map<string, CatalogPriceList>()
-  const collect = (data: unknown[]) => {
-    for (const entry of data) {
-      const list = toCatalogPriceList(entry)
-      if (list) lists.set(list.id, list)
-    }
-  }
-  const whole = reads.flatMap((read) => (read.price_set_ids === null ? [read.price_list_id] : []))
-  for (const ids of chunks(whole)) {
-    const { data } = await query.graph({
-      entity: "price_list",
-      fields: [...PRICE_LIST_FIELDS, ...PRICE_FIELDS.map((field) => `prices.${field}`)],
-      filters: { id: ids },
-    })
-    collect(data)
-  }
-
-  const partial = reads.flatMap((read) =>
-    read.price_set_ids === null ? [] : [{ ...read, price_set_ids: read.price_set_ids }]
-  )
-  for (const ids of chunks(partial.map((read) => read.price_list_id))) {
+  for (const ids of chunks(priceListIds)) {
     const { data } = await query.graph({
       entity: "price_list",
       fields: PRICE_LIST_FIELDS,
       filters: { id: ids },
     })
-    collect(data)
-  }
-  for (const read of partial) {
-    const list = lists.get(read.price_list_id)
-    if (!list) continue
-    for (const ids of chunks(read.price_set_ids)) {
-      const { data } = await query.graph({
-        entity: "price",
-        fields: PRICE_FIELDS,
-        filters: { price_list_id: read.price_list_id, price_set_id: ids },
-      })
-      list.prices.push(...toCatalogPrices(data))
+    for (const entry of data) {
+      const list = toCatalogPriceList(entry)
+      if (list) lists.set(list.id, list)
     }
   }
   return lists
 }
 
-/** The price set of each live variant that has one. */
-export async function loadVariantPriceSets(
+/** The price set of each live variant, keyed by price set, with its owner. */
+async function loadVariantOwners(
   query: Query,
   variantIds: readonly string[]
-): Promise<Map<string, string>> {
-  const priceSetByVariant = new Map<string, string>()
+): Promise<Map<string, PriceSetOwner>> {
+  const owners = new Map<string, PriceSetOwner>()
   for (const ids of chunks(variantIds)) {
     const { data } = await query.graph({
-      entity: "product_variant_price_set",
-      fields: ["variant_id", "price_set_id"],
-      filters: { variant_id: ids },
+      entity: "product_variant",
+      fields: ["id", "product_id", "price_set.id"],
+      filters: { id: ids },
     })
     for (const entry of data) {
       const record = asRecord(entry)
-      const variantId = readString(record, "variant_id")
-      const priceSetId = readString(record, "price_set_id")
-      if (variantId && priceSetId) priceSetByVariant.set(variantId, priceSetId)
+      const id = readString(record, "id")
+      const productId = readString(record, "product_id")
+      const priceSetId = readString(asRecord(record?.price_set), "id")
+      if (id && productId && priceSetId) {
+        owners.set(priceSetId, { variant_id: id, product_id: productId })
+      }
     }
   }
-  return priceSetByVariant
+  return owners
+}
+
+/** The prices of one price list: all of them, or those of some price sets. */
+async function loadPriceListPrices(
+  query: Query,
+  priceListId: string,
+  priceSetIds: readonly string[] | null
+): Promise<CatalogPrice[]> {
+  if (priceSetIds === null) {
+    const { data } = await query.graph({
+      entity: "price",
+      fields: PRICE_FIELDS,
+      filters: { price_list_id: priceListId },
+    })
+    return toCatalogPrices(data)
+  }
+  const prices: CatalogPrice[] = []
+  for (const ids of chunks(priceSetIds)) {
+    const { data } = await query.graph({
+      entity: "price",
+      fields: PRICE_FIELDS,
+      filters: { price_list_id: priceListId, price_set_id: ids },
+    })
+    prices.push(...toCatalogPrices(data))
+  }
+  return prices
 }
 
 /** The live variant, and its product, of each price set that belongs to one. */
@@ -310,6 +330,56 @@ export async function loadPriceSetOwners(
     if (productId) owners.set(priceSetId, { variant_id: variantId, product_id: productId })
   }
   return owners
+}
+
+/**
+ * The price lists of the scopes, and the variant that owns each price set
+ * of their prices. A list of a type the plugin records publicly (see
+ * `publicPriceListType`) comes with the prices the scope asks for: all of
+ * them, or those of some variants, so one changed price never loads a whole
+ * list. Any other list comes without prices, since it records none.
+ * Deleted and unknown lists are absent.
+ */
+export async function loadPriceListScopes(
+  query: Query,
+  scopes: ReadonlyArray<Extract<HistoryScope, { kind: "price_list" }>>,
+  priceListTypes: readonly PriceListType[]
+): Promise<{ lists: Map<string, CatalogPriceList>; ownerByPriceSet: Map<string, PriceSetOwner> }> {
+  const headers = await readPriceLists(
+    query,
+    scopes.map((scope) => scope.price_list_id)
+  )
+  // Medusa's variant `prices` field leaves out list prices, so a scope of
+  // some variants reads them by the variants' price sets.
+  const variantOwners = await loadVariantOwners(
+    query,
+    scopes.flatMap((scope) => scope.variant_ids ?? [])
+  )
+  const priceSetByVariant = new Map(
+    [...variantOwners].map(([priceSetId, owner]) => [owner.variant_id, priceSetId])
+  )
+
+  const lists = new Map<string, CatalogPriceList>()
+  for (const scope of scopes) {
+    const header = headers.get(scope.price_list_id)
+    if (!header) continue
+    const recorded = publicPriceListType(header, priceListTypes) !== null
+    const priceSetIds =
+      scope.variant_ids === null
+        ? null
+        : scope.variant_ids.flatMap((id) => priceSetByVariant.get(id) ?? [])
+    const prices = recorded ? await loadPriceListPrices(query, header.id, priceSetIds) : []
+    lists.set(header.id, { ...header, prices })
+  }
+
+  const ownerByPriceSet = await loadPriceSetOwners(
+    query,
+    [...lists.values()].flatMap((list) =>
+      list.prices.flatMap((price) => (variantOwners.has(price.price_set_id) ? [] : [price.price_set_id]))
+    )
+  )
+  for (const [priceSetId, owner] of variantOwners) ownerByPriceSet.set(priceSetId, owner)
+  return { lists, ownerByPriceSet }
 }
 
 /** Supported currencies of every store, for when the options list none. */

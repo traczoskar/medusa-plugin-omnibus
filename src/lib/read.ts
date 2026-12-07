@@ -58,25 +58,15 @@ export function historyReadStart(settings: ReadSettings): Date {
 }
 
 /**
- * Whether the rows that end at or after `since` (or never end) decide the
- * result. The timeline is exact from `since` on, so they do when the step in
- * effect started after `since` (or `asOf` is given) and its window starts
- * after `since` too.
+ * Where the history must be exact for the result: the start of the window
+ * of the step to evaluate (`asOf`, or the start of the step in effect now).
+ * Null when there is nothing to evaluate. Rows that end at or after `since`
+ * (or never end) give an exact timeline from `since` on, so they decide the
+ * result when this is null or after `since`.
  */
-export function isDecidedSince(
-  segments: readonly PriceSegment[],
-  since: Date,
-  settings: ReadSettings
-): boolean {
-  const time = since.getTime()
-  let asOf = settings.asOf ?? null
-  if (!asOf) {
-    const current = segmentAt(segments, settings.now)
-    if (!current) return true
-    if (current.from.getTime() <= time) return false
-    asOf = current.from
-  }
-  return omnibusWindow(asOf, settings).start.getTime() > time
+export function neededFrom(segments: readonly PriceSegment[], settings: ReadSettings): Date | null {
+  const asOf = settings.asOf ?? segmentAt(segments, settings.now)?.from ?? null
+  return asOf ? omnibusWindow(asOf, settings).start : null
 }
 
 /** Rows per variant id. `since: null` reads the whole history. */
@@ -85,9 +75,14 @@ export type HistoryLoader = (
   since: Date | null
 ) => Promise<Record<string, HistoryPoint[]>>
 
+/** Reads of one variant before the plugin reads its whole history. */
+const MAX_BOUNDED_READS = 3
+
 /**
  * Omnibus data for many variants in one currency. Reads the recent history
- * first, and the whole history only of the variants it does not decide.
+ * first. For a variant it does not decide (its price has not changed for
+ * long), it reads again from the window of the step it found, which starts
+ * earlier each time, and after a few reads the whole history.
  */
 export async function readOmnibus(
   args: ReadSettings & {
@@ -96,23 +91,26 @@ export async function readOmnibus(
     load: HistoryLoader
   }
 ): Promise<Record<string, VariantOmnibus>> {
-  const since = historyReadStart(args)
-  const recent = await args.load([...args.variantIds], since)
-  const result: Record<string, VariantOmnibus> = {}
-  const undecided: string[] = []
-  for (const id of args.variantIds) {
-    const segments = effectiveTimeline(recent[id] ?? [], args.currencyCode)
-    if (isDecidedSince(segments, since, args)) {
-      result[id] = omnibusFromTimeline(segments, args)
-    } else {
-      undecided.push(id)
+  const result = new Map<string, VariantOmnibus>()
+  let pending = [...new Set(args.variantIds)]
+  let since: Date | null = historyReadStart(args)
+  for (let reads = 1; ; reads += 1) {
+    const history = await args.load(pending, since)
+    const undecided: string[] = []
+    let next = Infinity
+    for (const id of pending) {
+      const segments = effectiveTimeline(history[id] ?? [], args.currencyCode)
+      const needed = neededFrom(segments, args)?.getTime() ?? null
+      if (since === null || needed === null || needed > since.getTime()) {
+        result.set(id, omnibusFromTimeline(segments, args))
+      } else {
+        undecided.push(id)
+        next = Math.min(next, needed - SLACK_DAYS * DAY_MS)
+      }
     }
+    if (undecided.length === 0) break
+    pending = undecided
+    since = reads < MAX_BOUNDED_READS ? new Date(next) : null
   }
-  if (undecided.length > 0) {
-    const full = await args.load(undecided, null)
-    for (const id of undecided) {
-      result[id] = omnibusFromTimeline(effectiveTimeline(full[id] ?? [], args.currencyCode), args)
-    }
-  }
-  return Object.fromEntries(args.variantIds.map((id) => [id, result[id]!]))
+  return Object.fromEntries(args.variantIds.map((id) => [id, result.get(id)!]))
 }

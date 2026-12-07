@@ -1,7 +1,7 @@
 import { covers } from "../src/lib/interval"
 import type { CatalogPrice } from "../src/lib/prices"
 import { omnibusFromTimeline, type ReadSettings, type VariantOmnibus } from "../src/lib/read"
-import type { DesiredRow, StoredRow } from "../src/lib/scopes"
+import type { DesiredRow, HistoryKey, HistoryScope, StoredRow } from "../src/lib/scopes"
 import { amountOf, effectiveTimeline } from "../src/lib/timeline"
 import type { HistoryPoint, HistorySource, OmnibusReference } from "../src/lib/types"
 import { referenceFromTimeline, type WindowSettings } from "../src/lib/window"
@@ -94,4 +94,19 @@ export function omnibusForVariant(
   args: ReadSettings & { entries: readonly HistoryPoint[]; currencyCode: string }
 ): VariantOmnibus {
   return omnibusFromTimeline(effectiveTimeline(args.entries, args.currencyCode), args)
+}
+
+/** Whether a scope owns a key, written from the definition of `HistoryScope`. */
+export function inScope(key: HistoryKey, scope: HistoryScope): boolean {
+  switch (scope.kind) {
+    case "base":
+      return key.variant_id === scope.variant_id && key.price_list_id === null
+    case "variant":
+      return key.variant_id === scope.variant_id
+    case "price_list":
+      return (
+        key.price_list_id === scope.price_list_id &&
+        (scope.variant_ids === null || scope.variant_ids.includes(key.variant_id))
+      )
+  }
 }

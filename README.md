@@ -31,6 +31,7 @@ the 30 days before a reduction, ready to show next to a reduced price.
 - [Showing the reference price](#showing-the-reference-price)
 - [How the reference price is computed](#how-the-reference-price-is-computed)
 - [Recording prices yourself](#recording-prices-yourself)
+- [Repairing the history](#repairing-the-history)
 - [Module API](#module-api)
 - [Concurrency and deployment](#concurrency-and-deployment)
 - [Limitations](#limitations)
@@ -58,6 +59,9 @@ This plugin keeps the history and computes the reference price for you.
   whether the history covers the whole window.
 - Uses calendar days in your store's time zone, including days when clocks
   change, and compares amounts at the precision of each currency (JPY, KWD).
+- Records the current prices on installation and repairs the history every
+  day, so a missed event or a price written outside Medusa's workflows does
+  not leave it behind for long.
 - Skips prices that are not public: price lists with rules (customer
   groups, sales channels), prices with rules other than a region, and
   quantity tiers.
@@ -96,44 +100,17 @@ The exact rules, scenarios and invariants are in [SPEC.md](./SPEC.md).
    })
    ```
 
-3. Create the history table:
+3. Create the history table and record the current prices:
 
    ```bash
    npx medusa db:migrate
    ```
 
-4. Record the current prices once. The plugin records a price when Medusa
-   emits an event for it, so without this step a product has no history
-   until its next price change. Add a script such as:
-
-   ```ts
-   // src/scripts/omnibus-record-prices.ts
-   import type { ExecArgs } from "@medusajs/framework/types"
-   import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
-   import { recordPriceHistoryWorkflow } from "medusa-plugin-omnibus/workflows"
-
-   export default async function recordPrices({ container }: ExecArgs) {
-     const query = container.resolve(ContainerRegistrationKeys.QUERY)
-     const { data: products } = await query.graph({ entity: "product", fields: ["id"] })
-     const { data: lists } = await query.graph({ entity: "price_list", fields: ["id"] })
-     await recordPriceHistoryWorkflow(container).run({
-       input: {
-         product_ids: products.map((product) => product.id),
-         price_list_ids: lists.map((list) => list.id),
-       },
-     })
-   }
-   ```
-
-   and run it:
-
-   ```bash
-   npx medusa exec ./src/scripts/omnibus-record-prices.ts
-   ```
-
-   With a large catalog, split the ids into batches of a few hundred.
-   Running it again is safe: a price that did not change is not recorded
-   twice.
+   The first run after installation also records the current price of
+   every variant and price list (a migration script), so the history starts
+   today and not at the next price change. With a large catalog this takes
+   a while. Batches that fail are logged and recorded by the next
+   [full sync](#repairing-the-history).
 
 The history starts on the day you install the plugin. For the first 30
 days, references are labelled `partial_window`.
@@ -147,6 +124,7 @@ days, references are labelled `partial_window`.
 | `windowDays` | `number` | `30` | Days in the window, from 30 to 365. |
 | `priceListTypes` | `("sale" \| "override")[]` | both | Price list types that count as public prices. |
 | `maxConcurrentSyncs` | `number` | no limit | Syncs that may wait for or hold locks at once in one process. Set it to `2` with the Postgres locking provider. |
+| `reconcile` | `boolean` | `true` | Run the daily [full sync](#repairing-the-history). |
 
 ## Showing the reference price
 
@@ -259,6 +237,28 @@ Every input field is optional; pass what changed:
 | `price_list_ids` | Price lists that were created, changed or deleted. |
 | `price_list_prices` | `[{ price_list_id, price_set_ids }]`: prices added to, changed in or removed from a price list. |
 
+## Repairing the history
+
+A full sync records the current price of every variant and price list
+again, in batches, and ends the history of variants and price lists that
+were deleted without an event. A price that did not change is not recorded
+twice, so it is safe to run at any time. It runs:
+
+- once, on the first `npx medusa db:migrate` after installation;
+- every day at 02:30 in the server's time zone, unless `reconcile` is
+  `false`. Like every Medusa scheduled job, it runs in a worker or shared
+  instance;
+- when an admin calls `POST /admin/omnibus/reconcile`. The route starts the
+  sync in the background and answers `202` with `{ "status": "started" }`,
+  or `{ "status": "already_running" }` when one already runs in that
+  process.
+
+Variants sync in batches of 200 and price lists one at a time. A batch
+that fails is logged and the rest go on. If the ids cannot be read at all
+(the database is down), the sync stops and logs the error. In the
+migration script that error fails `db:migrate`, and the script runs again
+on the next `db:migrate`.
+
 ## Module API
 
 Resolve the module to read the history in your own code:
@@ -274,6 +274,7 @@ const history = await omnibus.listHistory({ variant_ids: ["variant_123"], curren
 |---|---|
 | `listHistory({ variant_ids, currency_code, region_id?, since? })` | Recorded rows per variant, oldest first. `region_id` adds the rows of that region; `since` keeps only rows that end at or after it, or never end. |
 | `listRecordedVariantIds(product_ids)` | Variants of those products with a price in effect now or later. |
+| `listOpenHistoryIds()` | `{ variant_ids, price_list_ids }` with a price in effect now or later. |
 | `getOptions()` | The options with defaults applied. |
 | `syncHistory(scopes, desired)` | The writer behind the workflow. The caller must hold the scopes' locks while it reads `desired` and calls it. Use `recordPriceHistoryWorkflow` instead. |
 
@@ -300,26 +301,33 @@ on it.
   connection for every sync that waits for or holds a lock. With it, set
   `maxConcurrentSyncs` (2 is a good value): each process then needs at most
   that many connections for locks on top of its usual load.
+- A sync waits up to 60 seconds for another sync of the same variant or
+  price list. A price list with many thousands of prices can hold its lock
+  for a while when it syncs as a whole; a sync that times out is logged and
+  the next full sync repairs it.
 - The write also takes a Postgres advisory lock per variant and price list,
   so concurrent writes never break the history, even without a shared
   provider. Only the order of concurrent syncs is then not guaranteed.
 
 A sync that fails (a lock timeout, a database error) is logged and not
-retried by the plugin. The next sync of the same variant or price list
-repairs the history. To repair it at once, run `recordPriceHistoryWorkflow`.
+retried by the plugin. The next sync of the same variant or price list, or
+the next full sync, repairs the history. To repair it at once, call
+`POST /admin/omnibus/reconcile`.
 
 ## Limitations
 
 - Not tested in production yet (see the warning at the top).
-- No reconciliation job yet: a missed event leaves the history behind until
-  the next sync of that variant or price list.
+- A missed event leaves the history behind until the next sync of that
+  variant or price list, or the next full sync (daily by default). The
+  history then records the change at the time of that sync, not when the
+  price really changed.
 - Prices for customer groups, sales channels and quantity tiers are not
   recorded, because they are not public prices.
 - Keep one tax-inclusive setting for a region and its currency: like Medusa
   when it picks a price, the plugin compares stored amounts as they are.
 - A price list sync that runs at the same time as the deletion of one of
   its variants can leave that variant with one open list row until the list
-  syncs again.
+  syncs again or the next full sync.
 - Prices from before the installation are unknown to the plugin.
 
 ## Development
@@ -333,6 +341,8 @@ yarn test:integration    # HTTP tests against a Medusa instance
 yarn typecheck
 yarn lint
 yarn build
+# install the packed plugin into a fresh Medusa app and check it runs
+SMOKE_DATABASE_URL=postgres://postgres:postgres@localhost:5433/omnibus_smoke scripts/smoke-test.sh 2.23.0
 ```
 
 ## Contributing

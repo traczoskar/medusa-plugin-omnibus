@@ -19,7 +19,7 @@ import {
 } from "../../lib/scopes"
 import type { HistoryPoint } from "../../lib/types"
 import OmnibusPriceEntry from "./models/omnibus-price-entry"
-import { LOCK_SQL, NOW_SQL } from "./sql"
+import { LOCK_SQL, NOW_SQL, OPEN_SCOPES_SQL } from "./sql"
 
 type PriceEntry = InferEntityType<typeof OmnibusPriceEntry>
 
@@ -32,6 +32,12 @@ export type HistorySyncResult = {
   ended: number
   extended: number
   created: number
+}
+
+/** Ids with a row in effect now or later, each sorted. */
+export type OpenHistoryIds = {
+  variant_ids: string[]
+  price_list_ids: string[]
 }
 
 export type ListHistoryInput = {
@@ -133,12 +139,36 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
   ): Promise<string[]> {
     const ids = [...new Set(productIds.filter(Boolean))]
     if (ids.length === 0) return []
+    const now = await this.currentTime(sharedContext.manager as SqlEntityManager)
     const entries = await this.omnibusPriceEntryService_.list(
-      { product_id: ids, $or: [{ valid_to: null }, { valid_to: { $gt: new Date() } }] },
+      { product_id: ids, $or: [{ valid_to: null }, { valid_to: { $gt: now } }] },
       { take: null, select: ["variant_id"] },
       sharedContext
     )
     return [...new Set(entries.map((entry) => entry.variant_id))].sort()
+  }
+
+  /**
+   * Variants and price lists that have a price in effect now or later. A
+   * full sync of these ids closes the history of whatever was deleted
+   * without an event.
+   */
+  @InjectManager()
+  async listOpenHistoryIds(@MedusaContext() sharedContext: Context = {}): Promise<OpenHistoryIds> {
+    const manager = sharedContext.manager as SqlEntityManager
+    const now = await this.currentTime(manager)
+    const rows = await manager.execute<Array<{ variant_id: string; price_list_id: string | null }>>(
+      OPEN_SCOPES_SQL,
+      [now],
+      "all"
+    )
+    const variantIds = new Set<string>()
+    const priceListIds = new Set<string>()
+    for (const row of rows) {
+      variantIds.add(row.variant_id)
+      if (row.price_list_id) priceListIds.add(row.price_list_id)
+    }
+    return { variant_ids: [...variantIds].sort(), price_list_ids: [...priceListIds].sort() }
   }
 
   /**

@@ -1,4 +1,4 @@
-import { createLimiter } from "../src/utils/limiter"
+import { createLimiter } from "../src/lib/limiter"
 
 function deferred() {
   let resolve!: () => void

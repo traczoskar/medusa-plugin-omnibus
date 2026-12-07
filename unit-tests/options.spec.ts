@@ -8,6 +8,7 @@ describe("resolveOptions", () => {
       windowDays: 30,
       priceListTypes: ["sale", "override"],
       maxConcurrentSyncs: null,
+      reconcile: true,
     })
   })
 
@@ -24,6 +25,7 @@ describe("resolveOptions", () => {
         windowDays: 60,
         priceListTypes: ["sale"],
         maxConcurrentSyncs: 2,
+        reconcile: false,
       })
     ).toEqual({
       currencies: ["eur", "pln"],
@@ -31,6 +33,7 @@ describe("resolveOptions", () => {
       windowDays: 60,
       priceListTypes: ["sale"],
       maxConcurrentSyncs: 2,
+      reconcile: false,
     })
   })
 
@@ -47,12 +50,13 @@ describe("resolveOptions", () => {
         windowDays: 14,
         priceListTypes: ["clearance"],
         maxConcurrentSyncs: 0,
+        reconcile: "yes",
       })
     } catch (caught) {
       error = caught
     }
     expect(error).toBeInstanceOf(OmnibusOptionsError)
-    expect((error as OmnibusOptionsError).problems).toHaveLength(5)
+    expect((error as OmnibusOptionsError).problems).toHaveLength(6)
   })
 
   it("rejects a window shorter than 30 days", () => {

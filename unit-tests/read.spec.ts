@@ -1,4 +1,4 @@
-import { historyReadStart, isDecidedSince, readOmnibus, type HistoryLoader } from "../src/lib/read"
+import { historyReadStart, neededFrom, readOmnibus, type HistoryLoader } from "../src/lib/read"
 import { effectiveTimeline } from "../src/lib/timeline"
 import type { HistoryPoint } from "../src/lib/types"
 import { omnibusWindow } from "../src/lib/window"
@@ -26,32 +26,27 @@ describe("historyReadStart", () => {
   })
 })
 
-describe("isDecidedSince", () => {
+describe("neededFrom", () => {
   const now = at("2026-06-01T12:00:00Z")
-  const since = at("2026-04-01T00:00:00Z")
   const timeline = (from: string) =>
     effectiveTimeline([point(100, "2025-01-01T00:00:00Z", from), point(80, from)], "eur")
 
-  it("decides a variant without a current price", () => {
-    expect(isDecidedSince([], since, { ...WARSAW, now })).toBe(true)
+  it("needs nothing for a variant without a current price", () => {
+    expect(neededFrom([], { ...WARSAW, now })).toBeNull()
   })
 
-  it("decides a step whose window starts after since", () => {
-    expect(isDecidedSince(timeline("2026-05-20T00:00:00Z"), since, { ...WARSAW, now })).toBe(true)
+  it("needs the window of the step in effect now", () => {
+    expect(neededFrom(timeline("2026-05-20T10:00:00Z"), { ...WARSAW, now })).toEqual(
+      omnibusWindow(at("2026-05-20T10:00:00Z"), WARSAW).start
+    )
   })
 
-  it("does not decide a step whose window starts before since", () => {
-    expect(isDecidedSince(timeline("2026-04-20T00:00:00Z"), since, { ...WARSAW, now })).toBe(false)
-  })
-
-  it("does not decide a step that started before since", () => {
-    expect(isDecidedSince(timeline("2026-03-01T00:00:00Z"), since, { ...WARSAW, now })).toBe(false)
-  })
-
-  it("decides by the window of an explicit step start", () => {
-    const segments = timeline("2026-03-01T00:00:00Z")
-    expect(isDecidedSince(segments, since, { ...WARSAW, now, asOf: at("2026-05-20T00:00:00Z") })).toBe(true)
-    expect(isDecidedSince(segments, since, { ...WARSAW, now, asOf: at("2026-04-20T00:00:00Z") })).toBe(false)
+  it("needs the window of an explicit step start", () => {
+    const asOf = at("2026-04-20T00:00:00Z")
+    expect(neededFrom(timeline("2026-03-01T00:00:00Z"), { ...WARSAW, now, asOf })).toEqual(
+      omnibusWindow(asOf, WARSAW).start
+    )
+    expect(neededFrom([], { ...WARSAW, now, asOf })).toEqual(omnibusWindow(asOf, WARSAW).start)
   })
 })
 
@@ -160,7 +155,7 @@ describe("readOmnibus", () => {
     })
   })
 
-  it("reads the whole history of a price that started long ago", async () => {
+  it("reads again from the window of a price that started long ago", async () => {
     const { load, calls } = loaderOf({ recent, stable })
     const result = await readOmnibus({
       ...WARSAW,
@@ -170,12 +165,45 @@ describe("readOmnibus", () => {
       load,
     })
     expect(calls.map((call) => call.ids)).toEqual([["recent", "stable", "unknown"], ["stable"]])
-    expect(calls[1]!.since).toBeNull()
+    expect(calls[1]!.since).toEqual(
+      new Date(omnibusWindow(at("2025-06-01T00:00:00Z"), WARSAW).start.getTime() - 2 * DAY)
+    )
     expect(result.stable).toEqual(
       omnibusForVariant({ ...WARSAW, entries: stable, currencyCode: "eur", now })
     )
     expect(result.stable!.reference).toEqual({ amount: 120, label: "full_window" })
     expect(result.unknown).toEqual({ current_amount: null, as_of: null, reference: null })
+  })
+
+  it("reads the whole history after three reads that do not decide it", async () => {
+    // Equal prices merge into one step, so each read finds an earlier start.
+    const chain = [
+      point(100, "2023-01-01T00:00:00Z", "2025-01-01T00:00:00Z"),
+      point(100, "2025-01-01T00:00:00Z", "2026-04-01T00:00:00Z"),
+      point(100, "2026-04-01T00:00:00Z"),
+    ]
+    const { load, calls } = loaderOf({ chain })
+    const result = await readOmnibus({ ...WARSAW, variantIds: ["chain"], currencyCode: "eur", now, load })
+    expect(calls).toHaveLength(4)
+    expect(calls.slice(0, 3).every((call) => call.since !== null)).toBe(true)
+    expect(calls[3]!.since).toBeNull()
+    expect(result.chain).toEqual(
+      omnibusForVariant({ ...WARSAW, entries: chain, currencyCode: "eur", now })
+    )
+    expect(result.chain!.as_of).toBe("2023-01-01T00:00:00.000Z")
+  })
+
+  it("returns one result per id, also for repeated ids", async () => {
+    const { load, calls } = loaderOf({ recent })
+    const result = await readOmnibus({
+      ...WARSAW,
+      variantIds: ["recent", "recent"],
+      currencyCode: "eur",
+      now,
+      load,
+    })
+    expect(calls[0]!.ids).toEqual(["recent"])
+    expect(Object.keys(result)).toEqual(["recent"])
   })
 
   it("reads from the window of an explicit step start", async () => {

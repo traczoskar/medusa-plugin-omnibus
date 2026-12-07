@@ -4,16 +4,16 @@ import type { CatalogPriceList } from "../src/lib/prices"
 import {
   desiredBaseRows,
   desiredPriceListRows,
-  inScope,
   lockKeys,
   mergeScopes,
   ownedRowsFilter,
   scopeLockName,
+  scopesOwn,
   type HistoryKey,
   type HistoryScope,
   type RowCondition,
 } from "../src/lib/scopes"
-import { at, price } from "./helpers"
+import { at, inScope, price } from "./helpers"
 
 describe("inScope", () => {
   const base = { variant_id: "v1", currency_code: "eur", price_list_id: null, region_id: null }
@@ -90,6 +90,15 @@ describe("ownedRowsFilter", () => {
         expect(matches(ownedRowsFilter(scopes), key)).toBe(
           scopes.some((scope) => inScope(key, scope))
         )
+      }),
+      { numRuns: 2000 }
+    )
+  })
+
+  it("scopesOwn owns exactly the keys some scope owns", () => {
+    fc.assert(
+      fc.property(fc.array(scopeArb, { maxLength: 6 }), keyArb, (scopes, key) => {
+        expect(scopesOwn(scopes)(key)).toBe(scopes.some((scope) => inScope(key, scope)))
       }),
       { numRuns: 2000 }
     )

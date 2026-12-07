@@ -45,6 +45,8 @@ offer for a shorter time, the reference covers that shorter period.
 - When one key has several unit prices (`min_quantity` 1 and none), the
   lowest counts, as in Medusa. A price whose amount, currency, rules or
   `min_quantity` cannot be read is skipped.
+- A price list whose `starts_at` or `ends_at` is set but cannot be read is
+  treated as missing, so its rows stop applying (S35).
 - A list row runs from the list's `starts_at` (or the sync time) to its
   `ends_at` (or no end).
 
@@ -82,9 +84,17 @@ precision are one step.
   and writes, so the last sync wins. No database transaction stays open
   while the catalog is read. The write also takes a Postgres advisory lock
   per scope, so concurrent writes never break the history.
-- A sync of some prices of a price list reads only those prices.
+- A sync of some prices of a price list reads only those prices. A list
+  that is not recorded (not active, with rules, or of an untracked type) is
+  read without its prices.
 - A write reads only the rows of its scope that apply now or later; rows
   that ended never change (N5).
+- A full sync syncs, in batches, every live variant and price list together
+  with every one that still has a row in effect now or later; for those
+  that no longer exist, that ends the row. It runs once on the first
+  `db:migrate` after installation, every day (option `reconcile`), and on
+  `POST /admin/omnibus/reconcile`. A failed batch does not stop the rest;
+  a failure to read the ids stops the sync.
 
 ## Reference rules
 
@@ -121,7 +131,7 @@ reference whenever it does.
 | S14 | Reduction on a daylight saving change day | the window still ends at local midnight |
 | S15 | JPY and KWD amounts | compared at 0 and 3 decimals |
 | S16 | Two concurrent syncs of one scope *(integration)* | each reads prices only while it holds the scope's lock; one open row per key, no overlap |
-| S17 | A missed event *(planned)* | the reconciliation job repairs the history |
+| S17 | A price changed without an event *(integration)* | the next full sync records it; unchanged prices are not recorded again |
 | S18 | A future list row whose list goes away before it starts | the row is removed and never counts as a price |
 | S19 | A future list moved to another start | the future row moves with it |
 | S20 | A list whose `starts_at` is in the past | its row starts at the sync time |
@@ -138,6 +148,8 @@ reference whenever it does.
 | S31 | A reduction on a day whose local midnight is skipped by a clock change | the window ends at the first moment of that day |
 | S32 | A burst of concurrent syncs with the Postgres locking provider and `maxConcurrentSyncs: 2` *(integration)* | all finish; one open row per key |
 | S33 | Two reductions on one day: 100, then 70 at 09:00, then 60 at 15:00 | at the 60 step the reference is 70 |
+| S34 | A variant or price list deleted without an event *(integration)* | the next full sync ends its open rows |
+| S35 | A price list with a `starts_at` or `ends_at` that cannot be read | treated as missing: its rows stop applying |
 
 ## Invariants
 
@@ -153,7 +165,7 @@ Checked with property-based tests (fast-check):
   time on.
 - **N5**: rows that ended by the time of a sync never change.
 - **N6**: the effective timeline gives the effective price at every moment.
-- **N7**: reading the recent history first gives the same result as reading
-  the whole history.
+- **N7**: reading the recent history first, then from earlier windows, gives
+  the same result as reading the whole history.
 - **N8**: the database filter of a sync selects exactly the rows its scopes
   own.

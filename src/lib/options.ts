@@ -21,6 +21,11 @@ export type OmnibusPluginOptions = {
    * connection per lock, such as the Postgres provider. Default: no limit.
    */
   maxConcurrentSyncs?: number
+  /**
+   * Run the daily job that records every price again, to repair what a
+   * missed event left behind. Default: true.
+   */
+  reconcile?: boolean
 }
 
 export type ResolvedOmnibusOptions = {
@@ -29,6 +34,7 @@ export type ResolvedOmnibusOptions = {
   windowDays: number
   priceListTypes: PriceListType[]
   maxConcurrentSyncs: number | null
+  reconcile: boolean
 }
 
 export class OmnibusOptionsError extends Error {
@@ -115,6 +121,15 @@ function readMaxConcurrentSyncs(value: unknown, problems: string[]): number | nu
   return value
 }
 
+function readReconcile(value: unknown, problems: string[]): boolean {
+  if (value === undefined) return true
+  if (typeof value !== "boolean") {
+    problems.push("reconcile must be true or false")
+    return true
+  }
+  return value
+}
+
 /** Applies defaults and reports every invalid option at once. */
 export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
   if (input === null || typeof input !== "object") {
@@ -130,6 +145,7 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     windowDays: readWindowDays(raw.windowDays, problems),
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
     maxConcurrentSyncs: readMaxConcurrentSyncs(raw.maxConcurrentSyncs, problems),
+    reconcile: readReconcile(raw.reconcile, problems),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved

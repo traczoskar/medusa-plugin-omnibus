@@ -11,3 +11,11 @@ FROM unnest(ARRAY[?]::text[]) AS name`
  * and a sync that waited for a lock reads it after the previous one wrote.
  */
 export const NOW_SQL = "SELECT clock_timestamp() AS now"
+
+/**
+ * Variants and price lists with a row in effect at the given moment or
+ * later. Soft-deleted rows are no longer history.
+ */
+export const OPEN_SCOPES_SQL = `SELECT DISTINCT variant_id, price_list_id
+FROM omnibus_price_entry
+WHERE deleted_at IS NULL AND (valid_to IS NULL OR valid_to > ?)`

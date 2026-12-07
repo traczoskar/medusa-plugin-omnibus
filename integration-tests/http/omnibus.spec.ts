@@ -14,12 +14,19 @@ import {
   updateProductVariantsWorkflow,
 } from "@medusajs/medusa/core-flows"
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
-import type { ILockingModule, IPricingModuleService, MedusaContainer } from "@medusajs/framework/types"
-import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
+import type {
+  ILockingModule,
+  IPricingModuleService,
+  IUserModuleService,
+  MedusaContainer,
+} from "@medusajs/framework/types"
+import { ContainerRegistrationKeys, generateJwtToken, Modules } from "@medusajs/framework/utils"
 
 import type { HistoryPoint } from "../../src/lib/types"
 import { OMNIBUS_MODULE } from "../../src/modules/omnibus"
 import type OmnibusModuleService from "../../src/modules/omnibus/service"
+import omnibusReconcileJob from "../../src/jobs/medusa-plugin-omnibus-reconcile"
+import { recordAllPrices } from "../../src/utils/record-all-prices"
 import { recordPriceHistoryWorkflow } from "../../src/workflows"
 
 jest.setTimeout(120_000)
@@ -365,6 +372,123 @@ medusaIntegrationTestRunner({
       }
     })
 
+    describe("full sync", () => {
+      /** Small batches, so a few records take several pages. */
+      const SMALL_BATCHES = { variants: 2, price_lists: 1 }
+
+      it("S17: records the prices that changed without an event, page by page", async () => {
+        const mugs = [await createMug(), await createMug(), await createMug()]
+        await createSaleList([{ variant_id: mugs[0]!, amount: 70 }])
+        await createSaleList([{ variant_id: mugs[1]!, amount: 75 }])
+        await setEurPrice(container, mugs[2]!, 80)
+        expect((await historyOf(container, mugs[2]!)).filter(isOpen)[0]!.amount).toBe(100)
+
+        const result = await recordAllPrices(container, SMALL_BATCHES).done
+
+        // Only the changed price is recorded again.
+        expect(result).toEqual({
+          variants: 3,
+          price_lists: 2,
+          changes: { dropped: 0, ended: 1, extended: 0, created: 1 },
+          failed_batches: 0,
+        })
+        const history = await historyOf(container, mugs[2]!)
+        expect(history.map((row) => [row.amount, isOpen(row)])).toEqual([
+          [100, false],
+          [80, true],
+        ])
+        // What did not change is not recorded again.
+        for (const id of mugs.slice(0, 2)) {
+          expect((await historyOf(container, id)).every(isOpen)).toBe(true)
+        }
+      })
+
+      it("S34: closes the history of a variant and a price list that no longer exist", async () => {
+        const mug = await createMug()
+        // Rows of records deleted while the plugin missed the events.
+        await omnibus(container).createOmnibusPriceEntries([
+          {
+            variant_id: "variant_gone",
+            product_id: "prod_gone",
+            currency_code: "eur",
+            price_list_id: null,
+            region_id: null,
+            amount: 50,
+            source: "base",
+            valid_from: new Date(Date.now() - DAY),
+            valid_to: null,
+          },
+          {
+            variant_id: mug,
+            product_id: "prod_any",
+            currency_code: "eur",
+            price_list_id: "plist_gone",
+            region_id: null,
+            amount: 40,
+            source: "sale",
+            valid_from: new Date(Date.now() - DAY),
+            valid_to: null,
+          },
+        ])
+
+        const result = await recordAllPrices(container, SMALL_BATCHES).done
+
+        expect(result).toMatchObject({
+          variants: 2,
+          price_lists: 1,
+          changes: { ended: 2, created: 0 },
+          failed_batches: 0,
+        })
+        expect((await historyOf(container, "variant_gone")).some(isOpen)).toBe(false)
+        const history = await historyOf(container, mug)
+        expect(history.filter(isOpen).map((row) => row.amount)).toEqual([100])
+        expect(await omnibus(container).listOpenHistoryIds()).toEqual({
+          variant_ids: [mug],
+          price_list_ids: [],
+        })
+      })
+
+      it("the daily job runs a full sync", async () => {
+        const mug = await createMug()
+        await setEurPrice(container, mug, 85)
+        await omnibusReconcileJob(container)
+        expect((await historyOf(container, mug)).filter(isOpen).map((row) => row.amount)).toEqual([85])
+      })
+
+      it("POST /admin/omnibus/reconcile starts a full sync for an admin only", async () => {
+        const mug = await createMug()
+        await setEurPrice(container, mug, 65)
+
+        const anonymous = await api.post("/admin/omnibus/reconcile", {}).catch(responseOf)
+        expect(anonymous.status).toBe(401)
+
+        const user = await container
+          .resolve<IUserModuleService>(Modules.USER)
+          .createUsers({ email: "admin@example.com" })
+        const token = generateJwtToken(
+          {
+            actor_id: user.id,
+            actor_type: "user",
+            auth_identity_id: "authid_test",
+            app_metadata: { user_id: user.id },
+          },
+          { secret: "integration-tests", expiresIn: "1h" }
+        )
+        const response = await api.post(
+          "/admin/omnibus/reconcile",
+          {},
+          { headers: { authorization: `Bearer ${token}` } }
+        )
+        expect(response.status).toBe(202)
+        expect(["started", "already_running"]).toContain(response.data.status)
+        await waitFor(
+          () => historyOf(container, mug),
+          (rows) => rows.some((row) => isOpen(row) && row.amount === 65)
+        )
+        await settle()
+      })
+    })
+
     describe("GET /store/omnibus/prices", () => {
       /** Replaces the recorded history of a variant with the given base rows. */
       async function seed(variantId: string, rows: Array<[number, Date, Date | null]>) {
@@ -410,6 +534,101 @@ medusaIntegrationTestRunner({
               reference: { amount: 100, label: "full_window" },
             },
           },
+        })
+      })
+
+      it("S4: cites the step before each reduction", async () => {
+        const variantId = await createMug()
+        const first = new Date(Date.now() - 10 * DAY)
+        const second = new Date(Date.now() - 2 * DAY)
+        await seed(variantId, [
+          [100, new Date(first.getTime() - 60 * DAY), first],
+          [90, first, second],
+          [80, second, null],
+        ])
+        const current = await get(`variant_ids=${variantId}&currency_code=eur`)
+        expect(current.data.prices[variantId]).toEqual({
+          current_amount: 80,
+          as_of: second.toISOString(),
+          reference: { amount: 90, label: "full_window" },
+        })
+        const earlier = await get(
+          `variant_ids=${variantId}&currency_code=eur&as_of=${first.toISOString()}`
+        )
+        expect(earlier.data.prices[variantId].reference).toEqual({ amount: 100, label: "full_window" })
+      })
+
+      it("finds the reference of a price that has not changed for a long time", async () => {
+        const variantId = await createMug()
+        const raised = new Date(Date.now() - 300 * DAY)
+        await seed(variantId, [
+          [120, new Date(raised.getTime() - 200 * DAY), raised],
+          [100, raised, null],
+        ])
+        const response = await get(`variant_ids=${variantId}&currency_code=eur`)
+        expect(response.data.prices[variantId]).toEqual({
+          current_amount: 100,
+          as_of: raised.toISOString(),
+          reference: { amount: 120, label: "full_window" },
+        })
+      })
+
+      it("S8, S20: records a scheduled sale with its dates and serves its reference", async () => {
+        const variantId = await createMug()
+        const hour = 60 * 60 * 1000
+        const created = Date.now()
+        const runningEnds = new Date(created + 2 * DAY)
+        const nextStarts = new Date(created + 3 * DAY)
+        const nextEnds = new Date(created + 5 * DAY)
+        const { result: lists } = await createPriceListsWorkflow(container).run({
+          input: {
+            price_lists_data: [
+              {
+                title: "Started yesterday",
+                description: "Started yesterday",
+                status: "active",
+                starts_at: new Date(created - DAY).toISOString(),
+                ends_at: runningEnds.toISOString(),
+                prices: [{ variant_id: variantId, amount: 70, currency_code: "eur" }],
+              },
+              {
+                title: "Next week",
+                description: "Next week",
+                status: "active",
+                starts_at: nextStarts.toISOString(),
+                ends_at: nextEnds.toISOString(),
+                prices: [{ variant_id: variantId, amount: 60, currency_code: "eur" }],
+              },
+            ],
+          },
+        })
+        const [running, next] = lists as [{ id: string }, { id: string }]
+        await waitFor(
+          () => historyOf(container, variantId),
+          (rows) => rows.filter((row) => row.source === "sale").length === 2
+        )
+        await settle()
+
+        const entries = await omnibus(container).listOmnibusPriceEntries({ variant_id: variantId })
+        const rowOf = (listId: string) => entries.find((entry) => entry.price_list_id === listId)!
+        // A start in the past becomes the sync time; a future start is kept.
+        expect(new Date(rowOf(running.id).valid_from).getTime()).toBeGreaterThanOrEqual(created - hour)
+        expect(new Date(rowOf(running.id).valid_to!).toISOString()).toBe(runningEnds.toISOString())
+        expect(new Date(rowOf(next.id).valid_from).toISOString()).toBe(nextStarts.toISOString())
+        expect(new Date(rowOf(next.id).valid_to!).toISOString()).toBe(nextEnds.toISOString())
+
+        const now = await get(`variant_ids=${variantId}&currency_code=eur`)
+        expect(now.data.prices[variantId]).toMatchObject({
+          current_amount: 70,
+          reference: { amount: 100, label: "partial_window" },
+        })
+        const atNext = await get(
+          `variant_ids=${variantId}&currency_code=eur&as_of=${nextStarts.toISOString()}`
+        )
+        expect(atNext.data.prices[variantId]).toMatchObject({
+          current_amount: 70,
+          as_of: nextStarts.toISOString(),
+          reference: { amount: 70, label: "partial_window" },
         })
       })
 

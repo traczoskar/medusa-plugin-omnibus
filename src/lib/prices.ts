@@ -13,7 +13,7 @@ export type CatalogPrice = {
   region_id: string | null
 }
 
-/** A variant with every price of its price set. */
+/** A variant with the base prices of its price set. */
 export type CatalogVariant = {
   id: string
   product_id: string

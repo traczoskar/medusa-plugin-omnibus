@@ -1,10 +1,9 @@
 import { covers } from "./interval"
 import { sameMoney } from "./money"
 import {
-  inScope,
   keyOf,
+  scopesOwn,
   type DesiredRow,
-  type HistoryKey,
   type HistoryScope,
   type StoredRow,
 } from "./scopes"
@@ -132,7 +131,7 @@ export function planScopes(args: {
   desired: readonly DesiredRow[]
   now: Date
 }): HistoryChanges {
-  const owned = (key: HistoryKey) => args.scopes.some((scope) => inScope(key, scope))
+  const owned = scopesOwn(args.scopes)
 
   const rowsByKey = new Map<string, StoredRow[]>()
   for (const row of args.rows) {

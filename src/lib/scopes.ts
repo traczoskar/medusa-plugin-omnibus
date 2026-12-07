@@ -55,30 +55,61 @@ export function keyOf(key: HistoryKey): string {
 /**
  * The rows a scope owns, as a condition on the row's key: its variants (null
  * for every variant) and its price list (null for base rows, absent for rows
- * of any price list or none). `inScope` and `ownedRowsFilter` both read it.
+ * of any price list or none).
  */
 type Ownership = {
-  variant_ids: readonly string[] | null
+  variant_ids: ReadonlySet<string> | null
   price_list_id?: string | null
 }
 
 function ownershipOf(scope: HistoryScope): Ownership {
   switch (scope.kind) {
     case "base":
-      return { variant_ids: [scope.variant_id], price_list_id: null }
+      return { variant_ids: new Set([scope.variant_id]), price_list_id: null }
     case "variant":
-      return { variant_ids: [scope.variant_id] }
+      return { variant_ids: new Set([scope.variant_id]) }
     case "price_list":
-      return { variant_ids: scope.variant_ids, price_list_id: scope.price_list_id }
+      return {
+        variant_ids: scope.variant_ids === null ? null : new Set(scope.variant_ids),
+        price_list_id: scope.price_list_id,
+      }
   }
 }
 
-export function inScope(key: HistoryKey, scope: HistoryScope): boolean {
-  const owned = ownershipOf(scope)
-  return (
-    (owned.variant_ids === null || owned.variant_ids.includes(key.variant_id)) &&
-    (owned.price_list_id === undefined || owned.price_list_id === key.price_list_id)
-  )
+/** Rows of any price list, base rows, or rows of one price list. */
+function groupOf(priceListId: string | null | undefined): string {
+  if (priceListId === undefined) return "any"
+  return priceListId === null ? "base" : `list:${priceListId}`
+}
+
+/** The ownership of the scopes, one per group, with the variants of a group merged. */
+function ownershipByGroup(scopes: readonly HistoryScope[]): Map<string, Ownership> {
+  const merged = new Map<string, { variant_ids: Set<string> | null; price_list_id?: string | null }>()
+  for (const scope of scopes) {
+    const owned = ownershipOf(scope)
+    const group = groupOf(owned.price_list_id)
+    const previous = merged.get(group)
+    if (!previous) {
+      merged.set(group, { ...owned, variant_ids: owned.variant_ids && new Set(owned.variant_ids) })
+    } else if (owned.variant_ids === null) {
+      previous.variant_ids = null
+    } else if (previous.variant_ids !== null) {
+      for (const id of owned.variant_ids) previous.variant_ids.add(id)
+    }
+  }
+  return merged
+}
+
+/**
+ * Whether any of the scopes owns a key. Build it once and call it per row:
+ * each call is a few map lookups, however many scopes there are.
+ */
+export function scopesOwn(scopes: readonly HistoryScope[]): (key: HistoryKey) => boolean {
+  const byGroup = ownershipByGroup(scopes)
+  const matches = (owned: Ownership | undefined, key: HistoryKey) =>
+    owned !== undefined && (owned.variant_ids === null || owned.variant_ids.has(key.variant_id))
+  return (key) =>
+    matches(byGroup.get("any"), key) || matches(byGroup.get(groupOf(key.price_list_id)), key)
 }
 
 /** One condition of `ownedRowsFilter`: every field must match, a list matches any of its values. */
@@ -92,20 +123,9 @@ export type RowCondition = {
  * scopes own. Conditions with the same price list merge their variants.
  */
 export function ownedRowsFilter(scopes: readonly HistoryScope[]): { $or: RowCondition[] } {
-  const merged = new Map<string, Ownership>()
-  for (const scope of scopes) {
-    const owned = ownershipOf(scope)
-    const group = owned.price_list_id === undefined ? "any" : `list:${owned.price_list_id}`
-    const previous = merged.get(group)
-    const variantIds =
-      !previous ? owned.variant_ids
-      : previous.variant_ids === null || owned.variant_ids === null ? null
-      : [...new Set([...previous.variant_ids, ...owned.variant_ids])]
-    merged.set(group, { ...owned, variant_ids: variantIds })
-  }
   return {
-    $or: [...merged.values()].map((owned) => ({
-      ...(owned.variant_ids === null ? {} : { variant_id: [...owned.variant_ids] }),
+    $or: [...ownershipByGroup(scopes).values()].map((owned) => ({
+      ...(owned.variant_ids === null ? {} : { variant_id: [...owned.variant_ids].sort() }),
       ...(owned.price_list_id === undefined ? {} : { price_list_id: owned.price_list_id }),
     })),
   }
@@ -202,6 +222,7 @@ export function desiredPriceListRows(args: {
   const { list, scope } = args
   const source = list ? publicPriceListType(list, args.priceListTypes) : null
   if (!list || !source) return []
+  const owns = scopesOwn([scope])
   const rows: DesiredRow[] = []
   for (const price of pickUnitPrices(list.prices, args.currencies)) {
     const owner = args.ownerByPriceSet.get(price.price_set_id)
@@ -212,7 +233,7 @@ export function desiredPriceListRows(args: {
       price_list_id: list.id,
       region_id: price.region_id,
     }
-    if (!inScope(key, scope)) continue
+    if (!owns(key)) continue
     rows.push({
       ...key,
       product_id: owner.product_id,

@@ -15,14 +15,13 @@ import { OMNIBUS_MODULE } from "../../modules/omnibus"
 import type OmnibusModuleService from "../../modules/omnibus/service"
 import type { HistorySyncResult } from "../../modules/omnibus/service"
 import {
-  loadPriceLists,
-  loadStoreCurrencies,
+  loadPriceListScopes,
   loadPriceSetOwners,
-  loadVariantPriceSets,
+  loadStoreCurrencies,
   loadVariants,
   loadVariantStates,
 } from "./catalog"
-import { createLimiter } from "../../utils/limiter"
+import { createLimiter } from "../../lib/limiter"
 import { queryOf, type Query } from "../../utils/query"
 
 export type RecordPriceHistoryInput = {
@@ -112,26 +111,10 @@ async function desiredRowsFor(
   )
 
   const listScopes = scopes.flatMap((scope) => (scope.kind === "price_list" ? [scope] : []))
-  const priceSetByVariant = await loadVariantPriceSets(
+  const { lists, ownerByPriceSet } = await loadPriceListScopes(
     query,
-    listScopes.flatMap((scope) => scope.variant_ids ?? [])
-  )
-  const lists = await loadPriceLists(
-    query,
-    listScopes.map((scope) => ({
-      price_list_id: scope.price_list_id,
-      price_set_ids:
-        scope.variant_ids === null
-          ? null
-          : scope.variant_ids.flatMap((id) => {
-              const priceSetId = priceSetByVariant.get(id)
-              return priceSetId ? [priceSetId] : []
-            }),
-    }))
-  )
-  const ownerByPriceSet = await loadPriceSetOwners(
-    query,
-    [...lists.values()].flatMap((list) => list.prices.map((price) => price.price_set_id))
+    listScopes,
+    settings.priceListTypes
   )
   for (const scope of listScopes) {
     rows.push(

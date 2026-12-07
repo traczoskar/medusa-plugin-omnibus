@@ -15,18 +15,24 @@ yarn test:integration    # HTTP tests against a Medusa instance
 yarn typecheck
 yarn lint
 yarn build               # medusa plugin:build into .medusa/server
+# install the packed plugin into a fresh Medusa app and check it runs
+SMOKE_DATABASE_URL=postgres://postgres:postgres@localhost:5433/omnibus_smoke scripts/smoke-test.sh 2.23.0
 ```
 
 Node `>= 22.22.0`; `.nvmrc` pins 24 for development. Yarn 4.
 
 ## Layout
 
-- `src/lib/`: pure functions. No imports from `@medusajs/*`, no I/O, no
-  `new Date()` without an argument. Every function that needs the current
-  time takes `now`.
+- `src/lib/`: pure functions, and the in-memory limiter. No imports from
+  `@medusajs/*`, no I/O, no `new Date()` without an argument. Every
+  function that needs the current time takes `now`.
 - `src/modules/omnibus/`: the history table and its service.
-- `src/utils/`: helpers for Medusa wiring shared by steps and routes.
-- `src/workflows/`, `src/subscribers/`, `src/api/`: Medusa wiring.
+- `src/utils/`: Medusa wiring shared by steps, routes, jobs and scripts,
+  such as the full sync (`record-all-prices.ts`).
+- `src/workflows/`, `src/subscribers/`, `src/api/`, `src/jobs/`,
+  `src/migration-scripts/`: Medusa wiring. Job names and migration script
+  file names start with `medusa-plugin-omnibus-`: Medusa keys them across
+  every plugin.
 - `unit-tests/`, `integration-tests/`: tests. Never put tests under
   `src/**/__tests__`: the plugin build would ship them in the npm package.
 
