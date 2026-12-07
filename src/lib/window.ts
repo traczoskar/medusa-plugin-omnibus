@@ -15,8 +15,9 @@ export type WindowBounds = {
 
 /**
  * The window ends at local midnight of the day the reduction starts and
- * covers `windowDays` full calendar days before it. A price that starts on
- * the reduction day itself is never part of the window.
+ * covers `windowDays` full calendar days before it. Its coverage decides the
+ * label; prices earlier on the reduction day also count for the amount (see
+ * `referenceFromTimeline`).
  */
 export function omnibusWindow(
   asOf: Date,
@@ -32,10 +33,8 @@ function lowest(segments: readonly PriceSegment[]): number | null {
   return Math.min(...segments.map((segment) => segment.amount))
 }
 
-function inWindow(segments: readonly PriceSegment[], window: WindowBounds): PriceSegment[] {
-  const start = window.start.getTime()
-  const end = window.end.getTime()
-  return segments.filter((segment) => overlaps(segment.from, segment.to, start, end))
+function overlapping(segments: readonly PriceSegment[], from: number, to: number): PriceSegment[] {
+  return segments.filter((segment) => overlaps(segment.from, segment.to, from, to))
 }
 
 /** Some price applied at every moment of the window. Expects segments oldest first. */
@@ -51,20 +50,19 @@ function coversWindow(segments: readonly PriceSegment[], window: WindowBounds): 
 
 /**
  * Reference price for the reduction that starts at `asOf`, from an effective
- * timeline (see `effectiveTimeline`): the lowest price customers paid before
- * it.
+ * timeline (see `effectiveTimeline`): the lowest price customers paid from
+ * the start of the window until the step in effect at `asOf` started. That
+ * is every price in the window, and the prices earlier on the reduction day,
+ * so a second reduction on one day cites the price before it.
  *
- * - A price applied in the window: the lowest of them. `full_window` when a
- *   price applied at every moment of the window, otherwise
- *   `partial_window` (the product is newer than the window, or was off
- *   sale for part of it).
- * - No price in the window (the product launched, or came back, on the
- *   reduction day): the lowest price of that day before the step in effect
- *   at `asOf`, `partial_window`.
+ * `full_window` when a price applied at every moment of the window,
+ * otherwise `partial_window` (the product is newer than the window, was off
+ * sale for part of it, or came back on the reduction day). Null when no
+ * price applied in that period.
  *
- * Null when neither applies. The reference is returned even when the current
- * price is not below it: only the storefront knows when it announces a
- * reduction, and it must show the reference whenever it does.
+ * The reference is returned even when the current price is not below it:
+ * only the storefront knows when it announces a reduction, and it must show
+ * the reference whenever it does.
  */
 export function referenceFromTimeline(
   segments: readonly PriceSegment[],
@@ -72,20 +70,16 @@ export function referenceFromTimeline(
   settings: WindowSettings
 ): OmnibusReference | null {
   const window = omnibusWindow(asOf, settings)
-  const overlapping = inWindow(segments, window)
-  const amount = lowest(overlapping)
-  if (amount !== null) {
-    return {
-      amount,
-      label: coversWindow(overlapping, window) ? "full_window" : "partial_window",
-    }
-  }
-  const dayStart = window.end.getTime()
   const stepStart = (segmentAt(segments, asOf)?.from ?? asOf).getTime()
-  const sameDay = lowest(
-    segments.filter(
-      (segment) => segment.from.getTime() >= dayStart && segment.from.getTime() < stepStart
-    )
+  const before = overlapping(
+    segments,
+    window.start.getTime(),
+    Math.max(window.end.getTime(), stepStart)
   )
-  return sameDay === null ? null : { amount: sameDay, label: "partial_window" }
+  const amount = lowest(before)
+  if (amount === null) return null
+  return {
+    amount,
+    label: coversWindow(before, window) ? "full_window" : "partial_window",
+  }
 }

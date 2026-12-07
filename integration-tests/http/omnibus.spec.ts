@@ -326,11 +326,13 @@ medusaIntegrationTestRunner({
       const variantId = await createMug()
       const locking = container.resolve<ILockingModule>(Modules.LOCKING)
       const key = `medusa-plugin-omnibus:variant:${variantId}`
-      await locking.acquire(key, { ownerId: "test", expire: 60 })
-      const run = recordPriceHistoryWorkflow(container).run({ input: { variant_ids: [variantId] } })
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      await setEurPrice(container, variantId, 80)
-      await locking.release(key, { ownerId: "test" })
+      let run!: ReturnType<ReturnType<typeof recordPriceHistoryWorkflow>["run"]>
+      // The sync starts while the test holds the lock and changes the price.
+      await locking.execute(key, async () => {
+        run = recordPriceHistoryWorkflow(container).run({ input: { variant_ids: [variantId] } })
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        await setEurPrice(container, variantId, 80)
+      })
 
       const { result } = await run
       expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
@@ -340,6 +342,11 @@ medusaIntegrationTestRunner({
     })
 
     it("S32: a burst of syncs all finish and leave one open row per key", async () => {
+      // medusa-config.ts makes the Postgres provider the default one.
+      const locking = container.resolve<ILockingModule>(Modules.LOCKING)
+      expect((locking as unknown as { defaultProviderId: string }).defaultProviderId).toContain(
+        "postgres"
+      )
       const { productId, variantIds } = await createProduct({ sizes: ["S", "M", "L"] })
       for (const id of variantIds) await setEurPrice(container, id, 80)
       const inputs = Array.from({ length: 15 }, (_, index) =>

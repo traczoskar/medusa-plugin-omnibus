@@ -212,40 +212,44 @@ describe("timeline invariants", () => {
 })
 
 describe("reference invariants", () => {
-  it("N3: a full_window reference is the lowest price customers paid in the window", () => {
+  it("N3: the reference is the lowest price paid from the window start until the step", () => {
     fc.assert(
-      fc.property(fc.array(entryArb, { minLength: 1, maxLength: 12 }), asOfArb, (entries, asOf) => {
+      fc.property(fc.array(entryArb, { maxLength: 12 }), asOfArb, (entries, asOf) => {
         const reference = resolveOmnibusReference({ ...WARSAW, entries, asOf, currencyCode: "eur" })
-        if (reference?.label !== "full_window") return
         const window = omnibusWindow(asOf, WARSAW)
-        expect(bruteForceWindow(entries, window.start.getTime(), window.end.getTime())).toEqual({
-          lowest: reference.amount,
-          covered: true,
-        })
+        const step = segmentAt(effectiveTimeline(entries, "eur"), asOf)
+        const stepStart = (step?.from ?? asOf).getTime()
+        const start = window.start.getTime()
+        const paid = bruteForceWindow(entries, start, Math.max(window.end.getTime(), stepStart))
+        const { covered } = bruteForceWindow(entries, start, window.end.getTime())
+        expect(reference).toEqual(
+          paid.lowest === null
+            ? null
+            : { amount: paid.lowest, label: covered ? "full_window" : "partial_window" }
+        )
       }),
-      { numRuns: 1000 }
+      { numRuns: 2000 }
     )
   })
 
-  it("N3: a price starting on the reduction day never changes a full_window reference", () => {
+  it("N3: a price that starts after the step never changes the reference", () => {
     fc.assert(
       fc.property(
         fc.array(entryArb, { minLength: 1, maxLength: 12 }),
         asOfArb,
-        fc.integer({ min: 0, max: 23 * 60 }),
-        (entries, asOf, minutesIntoDay) => {
+        fc.integer({ min: 1, max: 23 * 60 }),
+        (entries, asOf, minutesAfter) => {
           const input = { ...WARSAW, asOf, currencyCode: "eur" }
-          const before = resolveOmnibusReference({ ...input, entries })
-          if (before?.label !== "full_window") return
-          const dayStart = omnibusWindow(asOf, WARSAW).end.getTime()
-          const sameDay: HistoryPoint = {
+          const later: HistoryPoint = {
             amount: 0.5,
-            valid_from: new Date(dayStart + minutesIntoDay * 60 * 1000),
+            valid_from: new Date(asOf.getTime() + minutesAfter * 60 * 1000),
             valid_to: null,
             source: "override",
             region_id: null,
           }
-          expect(resolveOmnibusReference({ ...input, entries: [...entries, sameDay] })).toEqual(before)
+          expect(resolveOmnibusReference({ ...input, entries: [...entries, later] })).toEqual(
+            resolveOmnibusReference({ ...input, entries })
+          )
         }
       ),
       { numRuns: 1000 }

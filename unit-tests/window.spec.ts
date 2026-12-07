@@ -44,13 +44,14 @@ describe("referenceFromTimeline", () => {
     expect(resolve(entries, "2026-03-10T08:00:00Z")).toEqual({ amount: 100, label: "full_window" })
   })
 
-  it("keeps a price that starts on the reduction day out of the minimum", () => {
+  it("S33: a second reduction on one day cites the price earlier that day", () => {
     const entries = [
-      point(100, "2026-01-01T00:00:00Z", "2026-03-10T06:00:00Z"),
-      point(60, "2026-03-10T06:00:00Z", "2026-03-10T08:00:00Z"),
-      point(80, "2026-03-10T08:00:00Z"),
+      point(100, "2026-01-01T00:00:00Z", "2026-03-10T08:00:00Z"),
+      point(70, "2026-03-10T08:00:00Z", "2026-03-10T14:00:00Z"),
+      point(60, "2026-03-10T14:00:00Z"),
     ]
     expect(resolve(entries, "2026-03-10T08:00:00Z")).toEqual({ amount: 100, label: "full_window" })
+    expect(resolve(entries, "2026-03-10T14:00:00Z")).toEqual({ amount: 70, label: "full_window" })
   })
 
   it("S4: steps 100, 90, 80 cite 90 at the 80 step", () => {
@@ -129,21 +130,21 @@ describe("referenceFromTimeline", () => {
   })
 
   it("S14: the window boundary is local midnight when clocks move forward", () => {
+    // The 50 step starts at local midnight of 29 March, so it is not before itself.
     const entries = [
       point(100, "2026-01-01T00:00:00Z", "2026-03-28T22:30:00Z"),
       point(60, "2026-03-28T22:30:00Z", "2026-03-28T23:00:00Z"),
-      point(50, "2026-03-28T23:00:00Z", "2026-03-29T10:00:00Z"),
-      point(80, "2026-03-29T10:00:00Z"),
+      point(50, "2026-03-28T23:00:00Z"),
     ]
     expect(resolve(entries, "2026-03-29T10:00:00Z")).toEqual({ amount: 60, label: "full_window" })
   })
 
   it("S14: the window boundary is local midnight when clocks move back", () => {
+    // The 50 step starts at local midnight of 25 October, so it is not before itself.
     const entries = [
       point(100, "2026-08-01T00:00:00Z", "2026-10-24T21:30:00Z"),
       point(60, "2026-10-24T21:30:00Z", "2026-10-24T22:00:00Z"),
-      point(50, "2026-10-24T22:00:00Z", "2026-10-25T11:00:00Z"),
-      point(80, "2026-10-25T11:00:00Z"),
+      point(50, "2026-10-24T22:00:00Z"),
     ]
     expect(resolve(entries, "2026-10-25T11:00:00Z")).toEqual({ amount: 60, label: "full_window" })
   })

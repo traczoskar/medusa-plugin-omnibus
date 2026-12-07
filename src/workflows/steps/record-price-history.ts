@@ -41,14 +41,28 @@ export const recordPriceHistoryStepId = "omnibus-record-price-history"
 /** How long a sync waits for another sync of the same scope to finish. */
 const LOCK_TIMEOUT_SECONDS = 60
 
-/**
- * Syncs that may wait for or hold locks at once in this process. Some
- * locking providers (Postgres) hold a database connection for each of them,
- * so this keeps a burst of events from taking the whole connection pool.
- */
-const MAX_CONCURRENT_SYNCS = 2
+type Limit = <T>(job: () => Promise<T>) => Promise<T>
 
-const limitSyncs = createLimiter(MAX_CONCURRENT_SYNCS)
+const unlimited: Limit = (job) => job()
+
+/** One limiter per limit, shared by every sync of this process. */
+const limiters = new Map<number, Limit>()
+
+/**
+ * Limits the syncs that wait for or hold locks at once in this process
+ * (option `maxConcurrentSyncs`). Some locking providers (Postgres) hold a
+ * database connection for each of them, so a limit keeps a burst of events
+ * from taking the whole connection pool.
+ */
+function syncLimit(max: number | null): Limit {
+  if (max === null) return unlimited
+  let limit = limiters.get(max)
+  if (!limit) {
+    limit = createLimiter(max)
+    limiters.set(max, limit)
+  }
+  return limit
+}
 
 /** Which history each input touches. Reads only ids, never prices. */
 async function scopesFor(
@@ -140,8 +154,8 @@ async function desiredRowsFor(
  * reads the current prices and writes, so syncs of one scope run one after
  * another and the last one wins. No database transaction stays open while
  * the prices are read. With more than one Medusa process, configure a shared
- * locking provider. At most `MAX_CONCURRENT_SYNCS` syncs wait for or hold
- * locks at once in one process.
+ * locking provider. Option `maxConcurrentSyncs` limits the syncs that wait
+ * for or hold locks at once in one process.
  *
  * There is no compensation: the history records prices that were shown, and
  * the next sync of the same scope converges it again.
@@ -158,7 +172,7 @@ export const recordPriceHistoryStep = createStep(
     }
     const options = await omnibus.getOptions()
     const currencies = options.currencies ?? (await loadStoreCurrencies(query))
-    const result = await limitSyncs(() =>
+    const result = await syncLimit(options.maxConcurrentSyncs)(() =>
       locking.execute(
         lockKeys(scopes),
         async (signal) => {

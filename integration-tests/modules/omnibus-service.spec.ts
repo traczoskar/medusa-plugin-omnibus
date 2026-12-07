@@ -77,6 +77,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         timeZone: "Europe/Warsaw",
         windowDays: 30,
         priceListTypes: ["sale", "override"],
+        maxConcurrentSyncs: null,
       })
     })
 

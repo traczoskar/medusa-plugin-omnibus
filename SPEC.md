@@ -30,8 +30,7 @@ offer for a shorter time, the reference covers that shorter period.
   `as_of`.
 - **Window**: the `windowDays` (default 30) full calendar days before the
   day of `as_of`, in the configured time zone. The window ends at local
-  midnight of the reduction day, so a price that starts on that day is never
-  part of it.
+  midnight of the reduction day.
 
 ## Sources
 
@@ -89,14 +88,14 @@ precision are one step.
 
 ## Reference rules
 
-1. A price applied in the window: the lowest effective price of every step
-   that overlaps the window. Label `full_window` when a price applied at
-   every moment of the window, otherwise `partial_window` (the product
-   is newer than the window, or was off sale for part of it).
-2. No price applied in the window (the product launched, or came back, on
-   the reduction day): the lowest effective price of that day before the
-   step. Label `partial_window`.
-3. Otherwise `null`.
+1. The reference is the lowest effective price from the start of the window
+   until the step starts: every step that overlaps the window, and the
+   steps earlier on the reduction day. A second reduction on one day cites
+   the price before it.
+2. Label `full_window` when a price applied at every moment of the window,
+   otherwise `partial_window` (the product is newer than the window, was
+   off sale for part of it, or came back on the reduction day).
+3. No price in that period: `null`.
 
 The reference is returned even when the current price is not below it. Only
 the storefront knows when it announces a reduction, and it must show the
@@ -137,7 +136,8 @@ reference whenever it does.
 | S29 | Two unit prices of one key (`min_quantity` 1 and none) | the lower one is recorded |
 | S30 | No price for part of the window | the lowest price in the window, `partial_window` |
 | S31 | A reduction on a day whose local midnight is skipped by a clock change | the window ends at the first moment of that day |
-| S32 | A burst of concurrent syncs *(integration)* | all finish; one open row per key |
+| S32 | A burst of concurrent syncs with the Postgres locking provider and `maxConcurrentSyncs: 2` *(integration)* | all finish; one open row per key |
+| S33 | Two reductions on one day: 100, then 70 at 09:00, then 60 at 15:00 | at the 60 step the reference is 70 |
 
 ## Invariants
 
@@ -145,9 +145,10 @@ Checked with property-based tests (fast-check):
 
 - **N1**: a history key has at most one open row.
 - **N2**: rows of one key never overlap and every row lasts a positive time.
-- **N3**: a `full_window` reference means some price applied at every
-  moment of the window, and equals the lowest effective price in it. A
-  price that starts on the reduction day never changes it.
+- **N3**: the reference is the lowest effective price from the window
+  start until the step, and it is `full_window` exactly when some price
+  applied at every moment of the window. A price that starts after the step
+  never changes it.
 - **N4**: after a sync, a key holds exactly the desired price from the sync
   time on.
 - **N5**: rows that ended by the time of a sync never change.

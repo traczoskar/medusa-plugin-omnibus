@@ -15,6 +15,12 @@ export type OmnibusPluginOptions = {
   windowDays?: number
   /** Price list types that count as public prices. Default: both. */
   priceListTypes?: PriceListType[]
+  /**
+   * Syncs that may wait for or hold locks at once in one process. Set it
+   * (2 is a good value) with a locking provider that holds a database
+   * connection per lock, such as the Postgres provider. Default: no limit.
+   */
+  maxConcurrentSyncs?: number
 }
 
 export type ResolvedOmnibusOptions = {
@@ -22,6 +28,7 @@ export type ResolvedOmnibusOptions = {
   timeZone: string
   windowDays: number
   priceListTypes: PriceListType[]
+  maxConcurrentSyncs: number | null
 }
 
 export class OmnibusOptionsError extends Error {
@@ -99,6 +106,15 @@ function readPriceListTypes(
   return [...new Set(value)] as PriceListType[]
 }
 
+function readMaxConcurrentSyncs(value: unknown, problems: string[]): number | null {
+  if (value === undefined) return null
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    problems.push("maxConcurrentSyncs must be a positive integer")
+    return null
+  }
+  return value
+}
+
 /** Applies defaults and reports every invalid option at once. */
 export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
   if (input === null || typeof input !== "object") {
@@ -113,6 +129,7 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     timeZone: readTimeZone(raw.timeZone, problems),
     windowDays: readWindowDays(raw.windowDays, problems),
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
+    maxConcurrentSyncs: readMaxConcurrentSyncs(raw.maxConcurrentSyncs, problems),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved
