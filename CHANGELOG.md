@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/). Until 1.0.0, a minor
 version may change the public API.
 
+## [0.1.1] - 2026-12-07
+
+### Added
+
+- Explicit `types` conditions in the package `exports`.
+- `CONTRIBUTING.md`, a bug report template and Dependabot updates.
+- A weekly CI run against the latest Medusa release.
+
+### Changed
+
+- Releases are published from CI through npm Trusted Publishing, with a
+  provenance statement.
+- GitHub Actions are pinned to commit SHAs.
+
 ## [0.1.0] - 2026-12-07
 
 First release.
@@ -29,4 +43,5 @@ First release.
   `maxConcurrentSyncs` and `reconcile`.
 - TypeScript declarations.
 
+[0.1.1]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/traczoskar/medusa-plugin-omnibus/releases/tag/v0.1.0
