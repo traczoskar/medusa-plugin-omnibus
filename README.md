@@ -81,14 +81,19 @@ This plugin keeps the history and computes the reference price for you.
 - Uses calendar days in your store's time zone, including days when clocks
   change, and compares amounts at the precision of each currency (JPY, KWD).
 - Records the current prices on installation and repairs the history every
-  day, so a missed event or a price written outside Medusa's workflows does
+  day, at a time you can set, so a missed event or a price written outside Medusa's workflows does
   not leave it behind for long.
 - Skips prices that are not public: price lists with rules (customer
   groups, sales channels), prices with rules other than a region, and
   quantity tiers.
 - Optionally records automatic promotions and the public codes you list
   from the Promotions module, so the price includes them like in a cart.
-  See [Promotions](#promotions).
+  A code can also be marked public in the admin, without a deploy. See
+  [Promotions](#promotions).
+- Leaves out products you choose, by a product tag or as gift cards. See
+  [Excluding products](#excluding-products).
+- Emits `omnibus.prices.updated` when the history of products changes, so
+  you can refresh a cached storefront. See [Events](#events).
 - Returns the reduction computed from the reference (`discount_percent`,
   `savings_amount`), never from a crossed-out regular price.
 - Shows the price history, the reference and the sale status of every
@@ -170,6 +175,28 @@ days, references are labelled `partial_window`.
 | `excludeProductTags` | `string[]` | `[]` | Values of product tags whose products the plugin leaves out. See [Excluding products](#excluding-products). |
 | `excludeGiftCards` | `boolean` | `false` | Leave out gift card products. |
 
+Every option in one place:
+
+```ts
+{
+  resolve: "medusa-plugin-omnibus",
+  options: {
+    timeZone: "Europe/Berlin",       // required
+    currencies: ["eur", "pln"],      // default: the store's currencies
+    windowDays: 30,                  // 30 to 365
+    priceListTypes: ["sale", "override"],
+    maxConcurrentSyncs: 2,           // with the Postgres locking provider
+    reconcile: true,                 // the daily full sync
+    reconcileSchedule: "30 2 * * *", // when it runs, in the server's time zone
+    admin: true,                     // the product section and the report
+    promotions: true,                // record promotions (default: false)
+    promotionCodes: ["WINTER10"],    // or "targeted"
+    excludeProductTags: ["no-omnibus"],
+    excludeGiftCards: true,
+  },
+}
+```
+
 ### Excluding products
 
 Some products are not goods with a price reduction to show: gift cards,
@@ -243,7 +270,8 @@ regular price: the Court of Justice of the EU held in C-330/23 (Aldi Sued,
 the price dropped. Whether you still announce a reduction is your call.
 
 Only variants of published products in the key's sales channels are
-returned. Other ids are left out.
+returned, without the products the options [exclude](#excluding-products).
+Other ids are left out.
 
 On the storefront, show the reference whenever you present a price as
 reduced:
@@ -363,7 +391,7 @@ What is left out, because the discount depends on the cart or the customer:
 
 | Reason | Promotion |
 |---|---|
-| `code` | A code that `promotionCodes` does not list. |
+| `code` | A code that `promotionCodes` does not list and its metadata does not mark public (`omnibus_public`). |
 | `cart_rules` | Rules on the customer group, region, country, sales channel or cart totals. |
 | `customer_budget` | A campaign budget per customer, which Medusa skips in a guest cart. |
 | `buyget` | Buy X get Y. |
@@ -418,6 +446,9 @@ details lists each variant per currency:
 - a **History** drawer with the price steps since the start of the window
   of the current price.
 
+For a product that `excludeProductTags` or `excludeGiftCards` leaves out,
+the section says so instead.
+
 ![Omnibus prices on the product page](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-product-prices.png)
 
 **Omnibus report.** A page in the admin sidebar lists every variant on sale
@@ -435,7 +466,7 @@ Both use admin routes you can call yourself:
 
 | Route | Returns |
 |---|---|
-| `GET /admin/omnibus/products/:id` | `{ product_id, window_days, variants: [{ id, title, sku, prices }] }`. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
+| `GET /admin/omnibus/products/:id` | `{ product_id, excluded, window_days, variants: [{ id, title, sku, prices }] }`. `excluded` is true when the options leave the product out; its variants then have no prices. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
 | `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many reduced prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
 | `GET /admin/omnibus/promotions` | `{ enabled, promotion_codes, promotions }`: each active promotion that may count, with `recorded` and the `skip` reason (see [Promotions](#promotions)). |
 
@@ -605,7 +636,12 @@ const history = await omnibus.listHistory({ variant_ids: ["variant_123"], curren
 | `listPromotionHistory({ product_ids, since? })` | Recorded promotion rows per product, oldest first. |
 | `listOpenPromotionIds(product_ids?)` | Promotions with a row in effect now or later. |
 | `listPromotedProductIds(currency_code?)` | Products with a promotion row in effect now. |
-| `syncHistory(scopes, desired)` | The writer behind the workflow. The caller must hold the scopes' locks while it reads `desired` and calls it. Use `recordPriceHistoryWorkflow` instead. |
+| `listPromotionIdsOfCampaigns(campaign_ids)` | Promotions with any row recorded in those campaigns. |
+| `syncHistory(scopes, desired)` | The writer behind the workflow. Returns the counts of dropped, ended, extended and created rows and the `product_ids` it changed. The caller must hold the scopes' locks while it reads `desired` and calls it. Use `recordPriceHistoryWorkflow` instead. |
+| `syncPromotionHistory(scopes, desired)` | The same for promotion rows. Use `recordPromotionHistoryWorkflow` instead. |
+
+The same entry point exports `OmnibusEvents` and the type
+`OmnibusPricesUpdatedData` for [the event](#events).
 
 The module also has the CRUD methods Medusa generates for every module
 (`createOmnibusPriceEntries` and so on). They skip the plugin's locks and
@@ -695,6 +731,21 @@ No. They are not prices every customer sees, so they do not count.
 **I changed prices with a script that calls the Pricing module. What now?**
 Run `recordPriceHistoryWorkflow` for what you changed, or wait for the
 daily full sync. See [Recording prices yourself](#recording-prices-yourself).
+
+**How do I keep a cached storefront up to date?**
+Subscribe to `omnibus.prices.updated` and revalidate the pages of the
+products it names. A sale or a campaign that starts later emits it when it
+is saved, so also cache a page no longer than until the next planned
+change. See [Events](#events).
+
+**How do I leave gift cards or services out?**
+Set `excludeGiftCards: true`, and tag the other products with a tag listed
+in `excludeProductTags`. See [Excluding products](#excluding-products).
+
+**Can marketing make a new code public without a developer?**
+Yes. In the admin, add `omnibus_public` with the value `true` to the
+promotion's metadata. See [Marking a public code in the
+admin](#marking-a-public-code-in-the-admin).
 
 **Does it work with several Medusa processes?**
 Yes, with a shared locking provider. See [Concurrency and
