@@ -4,216 +4,45 @@ import {
   createApiKeysWorkflow,
   createCustomerGroupsWorkflow,
   createPriceListsWorkflow,
-  createProductsWorkflow,
   createRegionsWorkflow,
-  createSalesChannelsWorkflow,
   deletePriceListsWorkflow,
-  linkSalesChannelsToApiKeyWorkflow,
   updatePriceListPricesWorkflow,
   updateProductsWorkflow,
   updateProductVariantsWorkflow,
 } from "@medusajs/medusa/core-flows"
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
-import type {
-  ILockingModule,
-  IPricingModuleService,
-  IUserModuleService,
-  MedusaContainer,
-} from "@medusajs/framework/types"
-import { ContainerRegistrationKeys, generateJwtToken, Modules } from "@medusajs/framework/utils"
+import type { ILockingModule, MedusaContainer } from "@medusajs/framework/types"
+import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 
-import type { HistoryPoint } from "../../src/lib/types"
-import { OMNIBUS_MODULE } from "../../src/modules/omnibus"
-import type OmnibusModuleService from "../../src/modules/omnibus/service"
 import omnibusReconcileJob from "../../src/jobs/medusa-plugin-omnibus-reconcile"
 import { recordAllPrices } from "../../src/utils/record-all-prices"
 import { recordPriceHistoryWorkflow } from "../../src/workflows"
+import {
+  DAY,
+  daysAgo,
+  historyOf,
+  isOpen,
+  omnibus,
+  responseOf,
+  seedHistory,
+  setEurPrice,
+  useShop,
+  waitFor,
+} from "./fixtures"
+import { promotionTests } from "./promotions"
 
 jest.setTimeout(120_000)
 
-const DAY = 24 * 60 * 60 * 1000
-
-function omnibus(container: MedusaContainer): OmnibusModuleService {
-  return container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
-}
-
-async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 15_000
-  let value = await read()
-  while (!done(value)) {
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting, last value: ${JSON.stringify(value)}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    value = await read()
-  }
-  return value
-}
-
-function responseOf(error: { response: { status: number } }) {
-  return error.response
-}
-
-async function historyOf(container: MedusaContainer, variantId: string): Promise<HistoryPoint[]> {
-  const history = await omnibus(container).listHistory({
-    variant_ids: [variantId],
-    currency_code: "eur",
-  })
-  return history[variantId] ?? []
-}
-
-const isOpen = (row: HistoryPoint) => row.valid_to === null
-
-/**
- * Sets a variant's EUR unit price straight in the Pricing module. No workflow
- * runs, so no event starts a sync.
- */
-async function setEurPrice(container: MedusaContainer, variantId: string, amount: number) {
-  const query = container.resolve(ContainerRegistrationKeys.QUERY)
-  const { data } = await query.graph({
-    entity: "variant",
-    fields: ["price_set.id"],
-    filters: { id: variantId },
-  })
-  const priceSetId = (data[0] as { price_set: { id: string } }).price_set.id
-  await container.resolve<IPricingModuleService>(Modules.PRICING).updatePriceSets(priceSetId, {
-    prices: [
-      { amount, currency_code: "eur" },
-      { amount: 90, currency_code: "eur", min_quantity: 5 },
-      { amount: 120, currency_code: "usd" },
-    ],
-  })
-}
-
 medusaIntegrationTestRunner({
   cwd: path.join(__dirname),
-  testSuite: ({ api, getContainer, utils }) => {
+  testSuite: (suite) => {
+    const { api } = suite
+    const shop = useShop(suite)
+    const { settle, createProduct, createMug, createSaleList, adminHeaders } = shop
     let container: MedusaContainer
-    let salesChannelId: string
-    let publishableKey: string
-    let productCount = 0
 
-    /**
-     * Subscribers start their workflows after the emitting workflow ends.
-     * Wait until nothing is running twice in a row.
-     */
-    async function settle() {
-      for (let round = 0; round < 2; round += 1) {
-        await utils.waitWorkflowExecutions()
-        await new Promise((resolve) => setTimeout(resolve, 300))
-      }
-    }
-
-    type ProductSetup = {
-      status?: "published" | "draft"
-      inChannel?: boolean
-      sizes?: string[]
-      /** An extra EUR price that applies only in this region. */
-      regionPrice?: { region_id: string; amount: number }
-    }
-
-    /** A product with one variant per size, each priced 100 EUR, 120 USD and 90 EUR from 5 units. */
-    async function createProduct(setup: ProductSetup = {}) {
-      const sizes = setup.sizes ?? ["One size"]
-      productCount += 1
-      const { result: products } = await createProductsWorkflow(container).run({
-        input: {
-          products: [
-            {
-              title: `Ceramic mug ${productCount}`,
-              status: setup.status ?? "published",
-              sales_channels: setup.inChannel === false ? [] : [{ id: salesChannelId }],
-              options: [{ title: "Size", values: sizes }],
-              variants: sizes.map((size) => ({
-                title: size,
-                options: { Size: size },
-                prices: [
-                  { amount: 100, currency_code: "eur" },
-                  { amount: 90, currency_code: "eur", min_quantity: 5 },
-                  { amount: 120, currency_code: "usd" },
-                  ...(setup.regionPrice
-                    ? [
-                        {
-                          amount: setup.regionPrice.amount,
-                          currency_code: "eur",
-                          rules: { region_id: setup.regionPrice.region_id },
-                        },
-                      ]
-                    : []),
-                ],
-              })),
-            },
-          ],
-        },
-      })
-      const product = products[0]!
-      const variantIds = product.variants.map((variant) => variant.id)
-      for (const id of variantIds) {
-        await waitFor(() => historyOf(container, id), (rows) => rows.length === 1)
-      }
-      await settle()
-      return { productId: product.id, variantIds }
-    }
-
-    async function createMug(setup: ProductSetup = {}): Promise<string> {
-      const { variantIds } = await createProduct(setup)
-      return variantIds[0]!
-    }
-
-    async function createSaleList(
-      prices: Array<{ variant_id: string; amount: number }>,
-      rules?: Record<string, string[]>
-    ) {
-      const { result: lists } = await createPriceListsWorkflow(container).run({
-        input: {
-          price_lists_data: [
-            {
-              title: "Spring sale",
-              description: "Spring sale",
-              status: "active",
-              ...(rules ? { rules } : {}),
-              prices: prices.map((price) => ({ ...price, currency_code: "eur" })),
-            },
-          ],
-        },
-      })
-      return lists[0]!.id
-    }
-
-    /** Headers of a signed-in admin user. */
-    async function adminHeaders() {
-      const user = await container
-        .resolve<IUserModuleService>(Modules.USER)
-        .createUsers({ email: `admin-${Date.now()}@example.com` })
-      const token = generateJwtToken(
-        {
-          actor_id: user.id,
-          actor_type: "user",
-          auth_identity_id: "authid_test",
-          app_metadata: { user_id: user.id },
-        },
-        { secret: "integration-tests", expiresIn: "1h" }
-      )
-      return { authorization: `Bearer ${token}` }
-    }
-
-    beforeEach(async () => {
-      container = getContainer()
-      const { result: channels } = await createSalesChannelsWorkflow(container).run({
-        input: { salesChannelsData: [{ name: "Webshop" }] },
-      })
-      salesChannelId = channels[0]!.id
-      const { result: keys } = await createApiKeysWorkflow(container).run({
-        input: { api_keys: [{ title: "Storefront", type: "publishable", created_by: "test" }] },
-      })
-      publishableKey = keys[0]!.token
-      await linkSalesChannelsToApiKeyWorkflow(container).run({
-        input: { id: keys[0]!.id, add: [salesChannelId] },
-      })
-    })
-
-    afterEach(async () => {
-      await settle()
+    beforeEach(() => {
+      container = shop.container
     })
 
     it("records the base unit price when a product is created", async () => {
@@ -495,36 +324,12 @@ medusaIntegrationTestRunner({
     })
 
     describe("GET /store/omnibus/prices", () => {
-      /** Replaces the recorded history of a variant with the given base rows. */
-      async function seed(variantId: string, rows: Array<[number, Date, Date | null]>) {
-        const service = omnibus(container)
-        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
-        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
-        await service.createOmnibusPriceEntries(
-          rows.map(([amount, from, to]) => ({
-            variant_id: variantId,
-            product_id: existing[0]!.product_id,
-            region_id: null,
-            currency_code: "eur",
-            price_list_id: null,
-            source: "base" as const,
-            amount,
-            valid_from: from,
-            valid_to: to,
-          }))
-        )
-      }
-
-      function get(query: string, key: string | null = publishableKey) {
-        return api.get(`/store/omnibus/prices?${query}`, {
-          headers: key ? { "x-publishable-api-key": key } : {},
-        })
-      }
+      const get = shop.storePrices
 
       it("returns the full-window reference for the current step", async () => {
         const variantId = await createMug()
         const reduced = new Date(Date.now() - 2 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [100, new Date(reduced.getTime() - 60 * DAY), reduced],
           [80, reduced, null],
         ])
@@ -551,7 +356,7 @@ medusaIntegrationTestRunner({
         const variantId = await createMug()
         const first = new Date(Date.now() - 10 * DAY)
         const second = new Date(Date.now() - 2 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [100, new Date(first.getTime() - 60 * DAY), first],
           [90, first, second],
           [80, second, null],
@@ -571,7 +376,7 @@ medusaIntegrationTestRunner({
       it("finds the reference of a price that has not changed for a long time", async () => {
         const variantId = await createMug()
         const raised = new Date(Date.now() - 300 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [120, new Date(raised.getTime() - 200 * DAY), raised],
           [100, raised, null],
         ])
@@ -645,7 +450,7 @@ medusaIntegrationTestRunner({
       it("labels a history shorter than the window partial_window", async () => {
         const variantId = await createMug()
         const reduced = new Date(Date.now() - 3 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [100, new Date(Date.now() - 10 * DAY), reduced],
           [80, reduced, null],
         ])
@@ -716,34 +521,6 @@ medusaIntegrationTestRunner({
     })
 
     describe("admin routes", () => {
-      type SeedRow = {
-        amount: number
-        from: Date
-        to: Date | null
-        source?: "base" | "sale"
-      }
-
-      /** Replaces the recorded EUR history of a variant with the given rows. */
-      async function seed(variantId: string, rows: SeedRow[]) {
-        const service = omnibus(container)
-        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
-        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
-        await service.createOmnibusPriceEntries(
-          rows.map((row) => ({
-            variant_id: variantId,
-            product_id: existing[0]!.product_id,
-            region_id: null,
-            currency_code: "eur",
-            price_list_id: row.source === "sale" ? "plist_seeded" : null,
-            source: row.source ?? "base",
-            amount: row.amount,
-            valid_from: row.from,
-            valid_to: row.to,
-          }))
-        )
-      }
-
-      const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
 
       it("GET /admin/omnibus/products/:id shows every variant per currency", async () => {
         const { productId, variantIds } = await createProduct({ sizes: ["S", "M"] })
@@ -792,14 +569,14 @@ medusaIntegrationTestRunner({
       it("GET /admin/omnibus/report lists sales whose regular price is above the reference", async () => {
         const inflated = await createMug()
         const honest = await createMug()
-        await seed(inflated, [
-          { amount: 100, from: daysAgo(60), to: daysAgo(5) },
-          { amount: 120, from: daysAgo(5), to: null },
-          { amount: 90, from: daysAgo(1), to: null, source: "sale" },
+        await seedHistory(container, inflated, [
+          [100, daysAgo(60), daysAgo(5)],
+          [120, daysAgo(5), null],
+          [90, daysAgo(1), null, "sale"],
         ])
-        await seed(honest, [
-          { amount: 100, from: daysAgo(60), to: null },
-          { amount: 90, from: daysAgo(1), to: null, source: "sale" },
+        await seedHistory(container, honest, [
+          [100, daysAgo(60), null],
+          [90, daysAgo(1), null, "sale"],
         ])
         const headers = await adminHeaders()
 
@@ -829,281 +606,9 @@ medusaIntegrationTestRunner({
       })
     })
 
+
     describe("promotions", () => {
-      const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
-
-      /** Replaces the recorded EUR history of a variant with one base price since `from`. */
-      async function seedBase(variantId: string, rows: Array<[number, Date, Date | null]>) {
-        const service = omnibus(container)
-        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
-        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
-        await service.createOmnibusPriceEntries(
-          rows.map(([amount, from, to]) => ({
-            variant_id: variantId,
-            product_id: existing[0]!.product_id,
-            region_id: null,
-            currency_code: "eur",
-            price_list_id: null,
-            source: "base" as const,
-            amount,
-            valid_from: from,
-            valid_to: to,
-          }))
-        )
-      }
-
-      async function promotionRows(productId: string) {
-        const history = await omnibus(container).listPromotionHistory({ product_ids: [productId] })
-        return history[productId] ?? []
-      }
-
-      type PromotionSetup = {
-        code: string
-        is_automatic?: boolean
-        status?: "active" | "draft" | "inactive"
-        type?: "percentage" | "fixed"
-        value?: number
-        target_rules?: Array<{ attribute: string; operator: string; values: string[] }>
-        rules?: Array<{ attribute: string; operator: string; values: string[] }>
-        starts_at?: Date
-      }
-
-      /** Creates a promotion through the admin API, like the admin dashboard. */
-      async function createPromotion(headers: Record<string, string>, setup: PromotionSetup) {
-        const type = setup.type ?? "percentage"
-        const response = await api.post(
-          "/admin/promotions",
-          {
-            code: setup.code,
-            type: "standard",
-            status: setup.status ?? "active",
-            is_automatic: setup.is_automatic ?? true,
-            application_method: {
-              type,
-              target_type: "items",
-              allocation: "each",
-              max_quantity: 10,
-              value: setup.value ?? 20,
-              ...(type === "fixed" ? { currency_code: "eur" } : {}),
-              target_rules: setup.target_rules ?? [],
-            },
-            rules: setup.rules ?? [],
-            ...(setup.starts_at
-              ? {
-                  campaign: {
-                    name: `Campaign ${setup.code}`,
-                    campaign_identifier: `campaign-${setup.code}`,
-                    starts_at: setup.starts_at.toISOString(),
-                  },
-                }
-              : {}),
-          },
-          { headers }
-        ).catch((error) => {
-          throw new Error(`POST /admin/promotions: ${JSON.stringify(error.response?.data)}`)
-        })
-        await settle()
-        return response.data.promotion.id as string
-      }
-
-      function getStore(query: string) {
-        return api.get(`/store/omnibus/prices?${query}`, {
-          headers: { "x-publishable-api-key": publishableKey },
-        })
-      }
-
-      const productRule = (productId: string) => ({
-        attribute: "items.product.id",
-        operator: "in",
-        values: [productId],
-      })
-
-      it("P1: records an automatic promotion and counts it in the store price", async () => {
-        const { productId, variantIds } = await createProduct()
-        const variantId = variantIds[0]!
-        await seedBase(variantId, [[100, daysAgo(60), null]])
-        const headers = await adminHeaders()
-        const created = new Date()
-        // The campaign started yesterday, but nobody paid its price before it
-        // existed: the history records it from the sync on.
-        const promotionId = await createPromotion(headers, {
-          code: "AUTO20",
-          target_rules: [productRule(productId)],
-          starts_at: daysAgo(1),
-        })
-        const rows = await waitFor(() => promotionRows(productId), (found) => found.length === 1)
-        expect(rows[0]).toMatchObject({
-          promotion_id: promotionId,
-          type: "percentage",
-          value: 20,
-          currency_code: null,
-          valid_to: null,
-        })
-        expect(rows[0]!.valid_from.getTime()).toBeGreaterThanOrEqual(created.getTime() - 1000)
-        const started = rows[0]!.valid_from
-
-        const response = await getStore(`variant_ids=${variantId}&currency_code=eur`)
-        expect(response.data.prices[variantId]).toEqual({
-          current_amount: 80,
-          as_of: started.toISOString(),
-          reference: { amount: 100, label: "full_window" },
-          catalog_amount: 100,
-          promotions: [
-            {
-              promotion_id: promotionId,
-              type: "percentage",
-              value: 20,
-              from: started.toISOString(),
-              to: null,
-            },
-          ],
-          is_reduction: true,
-          discount_percent: 20,
-          savings_amount: 20,
-        })
-
-        // The admin dashboard deactivates a promotion with POST /admin/promotions/:id.
-        await api.post(`/admin/promotions/${promotionId}`, { status: "inactive" }, { headers })
-        await settle()
-        await waitFor(() => promotionRows(productId), (found) => found.every((row) => row.valid_to !== null))
-        const after = await getStore(`variant_ids=${variantId}&currency_code=eur`)
-        expect(after.data.prices[variantId]).toMatchObject({
-          current_amount: 100,
-          catalog_amount: 100,
-          promotions: [],
-          is_reduction: false,
-        })
-      })
-
-      it("P6: a category rule follows the product's categories", async () => {
-        const { productId, variantIds } = await createProduct()
-        const variantId = variantIds[0]!
-        await seedBase(variantId, [[100, daysAgo(60), null]])
-        const headers = await adminHeaders()
-        const category = await api.post(
-          "/admin/product-categories",
-          { name: "Mugs", is_active: true },
-          { headers }
-        )
-        const categoryId = category.data.product_category.id as string
-        await createPromotion(headers, {
-          code: "MUGS10",
-          value: 10,
-          target_rules: [{ attribute: "items.product.categories.id", operator: "in", values: [categoryId] }],
-        })
-        expect(await promotionRows(productId)).toEqual([])
-
-        await api.post(
-          `/admin/product-categories/${categoryId}/products`,
-          { add: [productId] },
-          { headers }
-        )
-        await settle()
-        await waitFor(() => promotionRows(productId), (found) => found.length === 1)
-        const response = await getStore(`variant_ids=${variantId}&currency_code=eur`)
-        expect(response.data.prices[variantId]).toMatchObject({
-          current_amount: 90,
-          catalog_amount: 100,
-          discount_percent: 10,
-        })
-
-        await api.post(
-          `/admin/product-categories/${categoryId}/products`,
-          { remove: [productId] },
-          { headers }
-        )
-        await settle()
-        await waitFor(() => promotionRows(productId), (found) => found.every((row) => row.valid_to !== null))
-        const after = await getStore(`variant_ids=${variantId}&currency_code=eur`)
-        expect(after.data.prices[variantId]).toMatchObject({ current_amount: 100, promotions: [] })
-      })
-
-      it("records public codes only and lists every verdict for the admin", async () => {
-        const { productId } = await createProduct()
-        const headers = await adminHeaders()
-        const group = await createCustomerGroupsWorkflow(container).run({
-          input: { customersData: [{ name: "VIP" }] },
-        })
-        const auto = await createPromotion(headers, {
-          code: "AUTO5",
-          value: 5,
-          target_rules: [productRule(productId)],
-        })
-        const publicCode = await createPromotion(headers, {
-          code: "PUBLIC10",
-          is_automatic: false,
-          value: 10,
-          target_rules: [productRule(productId)],
-        })
-        const secret = await createPromotion(headers, {
-          code: "SECRET30",
-          is_automatic: false,
-          value: 30,
-          target_rules: [productRule(productId)],
-        })
-        const vip = await createPromotion(headers, {
-          code: "VIP15",
-          value: 15,
-          target_rules: [productRule(productId)],
-          rules: [
-            {
-              attribute: "customer.groups.id",
-              operator: "in",
-              values: [group.result[0]!.id],
-            },
-          ],
-        })
-        await createPromotion(headers, { code: "DRAFT50", status: "draft", value: 50 })
-
-        const rows = await waitFor(() => promotionRows(productId), (found) => found.length === 2)
-        expect(rows.map((row) => row.promotion_id).sort()).toEqual([auto, publicCode].sort())
-
-        const anonymous = await api.get("/admin/omnibus/promotions").catch(responseOf)
-        expect(anonymous.status).toBe(401)
-        const response = await api.get("/admin/omnibus/promotions", { headers })
-        expect(response.data.enabled).toBe(true)
-        expect(response.data.promotion_codes).toEqual(["PUBLIC10"])
-        const verdicts = Object.fromEntries(
-          response.data.promotions.map((promotion: { id: string; recorded: boolean; skip: string | null }) => [
-            promotion.id,
-            [promotion.recorded, promotion.skip],
-          ])
-        )
-        expect(verdicts[auto]).toEqual([true, null])
-        expect(verdicts[publicCode]).toEqual([true, null])
-        expect(verdicts[vip]).toEqual([false, "cart_rules"])
-        // A code promotionCodes does not list is not a candidate at all.
-        expect(verdicts[secret]).toBeUndefined()
-        expect(
-          response.data.promotions.some((promotion: { code: string }) => promotion.code === "DRAFT50")
-        ).toBe(false)
-      })
-
-      it("the report checks variants reduced by a promotion", async () => {
-        const { productId, variantIds } = await createProduct()
-        const variantId = variantIds[0]!
-        await seedBase(variantId, [
-          [100, daysAgo(60), daysAgo(5)],
-          [120, daysAgo(5), null],
-        ])
-        const headers = await adminHeaders()
-        await createPromotion(headers, {
-          code: "RAISED10",
-          value: 10,
-          target_rules: [productRule(productId)],
-          starts_at: daysAgo(1),
-        })
-        await waitFor(() => promotionRows(productId), (found) => found.length === 1)
-        const response = await api.get("/admin/omnibus/report", { headers })
-        expect(response.data.issues).toEqual([
-          expect.objectContaining({
-            variant_id: variantId,
-            current_amount: 108,
-            regular_amount: 120,
-            reference: { amount: 100, label: "full_window" },
-          }),
-        ])
-      })
+      promotionTests(suite, shop)
     })
   },
 })

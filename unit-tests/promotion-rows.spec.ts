@@ -1,7 +1,13 @@
 import { planPromotionScopes } from "../src/lib/plan"
 import {
+  ownedPromotionRowsFilter,
+  promotionLockKeys,
+  promotionScopesOwn,
+} from "../src/lib/promotion-scopes"
+import {
   desiredPromotionRows,
-  promotionVerdict,
+  promotionDecision,
+  promotionSettings,
   type CatalogPromotion,
   type PromotionProduct,
   type PromotionSettings,
@@ -51,9 +57,9 @@ const product = (id: string, category: string): PromotionProduct => ({
   tag_ids: [],
 })
 
-describe("promotionVerdict", () => {
+describe("promotionDecision", () => {
   it("records an automatic percentage on products for every currency", () => {
-    expect(promotionVerdict(promotion(), settings)).toEqual({
+    expect(promotionDecision(promotion(), settings)).toEqual({
       recorded: true,
       discount: { type: "percentage", value: 20 },
       currency_code: null,
@@ -61,7 +67,7 @@ describe("promotionVerdict", () => {
   })
 
   it("records a percentage on the whole order", () => {
-    const verdict = promotionVerdict(
+    const verdict = promotionDecision(
       promotion({ application_method: method({ target_type: "order", allocation: "across", target_rules: [] }) }),
       settings
     )
@@ -70,12 +76,12 @@ describe("promotionVerdict", () => {
 
   it("records a fixed amount per unit only when its tax setting matches the prices", () => {
     const fixed = method({ type: "fixed", value: 5, currency_code: "eur" })
-    expect(promotionVerdict(promotion({ application_method: fixed }), settings)).toMatchObject({
+    expect(promotionDecision(promotion({ application_method: fixed }), settings)).toMatchObject({
       recorded: true,
       currency_code: "eur",
     })
     expect(
-      promotionVerdict(promotion({ application_method: fixed, is_tax_inclusive: false }), settings)
+      promotionDecision(promotion({ application_method: fixed, is_tax_inclusive: false }), settings)
     ).toEqual({ recorded: false, reason: "fixed_tax" })
   })
 
@@ -89,15 +95,15 @@ describe("promotionVerdict", () => {
     ["fixed_across", promotion({ application_method: method({ type: "fixed", allocation: "across", currency_code: "eur" }) })],
     ["no_value", promotion({ application_method: null })],
   ])("skips %s", (reason, item) => {
-    expect(promotionVerdict(item, settings)).toEqual({ recorded: false, reason })
+    expect(promotionDecision(item, settings)).toEqual({ recorded: false, reason })
   })
 
   it("counts listed codes, or every code that targets products", () => {
     const coded = promotion({ is_automatic: false })
-    expect(promotionVerdict(coded, { ...settings, promotionCodes: ["BW20"] }).recorded).toBe(true)
-    expect(promotionVerdict(coded, { ...settings, promotionCodes: "targeted" }).recorded).toBe(true)
+    expect(promotionDecision(coded, { ...settings, promotionCodes: ["BW20"] }).recorded).toBe(true)
+    expect(promotionDecision(coded, { ...settings, promotionCodes: "targeted" }).recorded).toBe(true)
     const everything = promotion({ is_automatic: false, application_method: method({ target_rules: [] }) })
-    expect(promotionVerdict(everything, { ...settings, promotionCodes: "targeted" })).toEqual({
+    expect(promotionDecision(everything, { ...settings, promotionCodes: "targeted" })).toEqual({
       recorded: false,
       reason: "code",
     })
@@ -119,7 +125,6 @@ describe("desiredPromotionRows", () => {
         promotion_id: "promo_1",
         product_id: "prod_a",
         campaign_id: "camp_1",
-        code: "BW20",
         currency_code: null,
         type: "percentage",
         value: 20,
@@ -151,6 +156,7 @@ describe("planPromotionScopes", () => {
     id: "row_1",
     promotion_id: "promo_1",
     product_id: "prod_a",
+    campaign_id: null,
     currency_code: null,
     type: "percentage",
     value: 20,
@@ -162,7 +168,6 @@ describe("planPromotionScopes", () => {
     promotion_id: "promo_1",
     product_id: "prod_a",
     campaign_id: null,
-    code: "BW20",
     currency_code: null,
     type: "percentage" as const,
     value: 20,
@@ -191,6 +196,17 @@ describe("planPromotionScopes", () => {
     expect(changes.drop).toEqual([])
   })
 
+  it("switches the row when the promotion moves to another campaign", () => {
+    const changes = planPromotionScopes({
+      scopes: [{ promotion_id: "promo_1", product_ids: null }],
+      rows: [stored()],
+      desired: [{ ...wanted, campaign_id: "camp_2" }],
+      now,
+    })
+    expect(changes.end).toEqual([{ id: "row_1", valid_to: now }])
+    expect(changes.create).toEqual([{ ...wanted, campaign_id: "camp_2", valid_from: now }])
+  })
+
   it("switches the row when the value changes", () => {
     const changes = planPromotionScopes({
       scopes: [{ promotion_id: "promo_1", product_ids: ["prod_a"] }],
@@ -200,5 +216,64 @@ describe("planPromotionScopes", () => {
     })
     expect(changes.end).toEqual([{ id: "row_1", valid_to: now }])
     expect(changes.create).toEqual([{ ...wanted, value: 30, valid_from: now }])
+  })
+})
+
+describe("promotionDecision", () => {
+  it("leaves out an inactive or used-up promotion after a cart-dependent one", () => {
+    expect(promotionDecision(promotion({ status: "inactive" }), settings)).toEqual({
+      recorded: false,
+      reason: "inactive",
+    })
+    expect(promotionDecision(promotion({ limit: 3, used: 3 }), settings)).toEqual({
+      recorded: false,
+      reason: "used_up",
+    })
+    expect(promotionDecision(promotion({ type: "buyget", status: "inactive" }), settings)).toEqual({
+      recorded: false,
+      reason: "buyget",
+    })
+  })
+})
+
+describe("promotionSettings", () => {
+  it("treats a currency without a price preference as tax-exclusive, like Medusa", () => {
+    const fromOptions = promotionSettings(["BW20"], new Map([["eur", true]]))
+    expect(fromOptions.taxInclusive("eur")).toBe(true)
+    expect(fromOptions.taxInclusive("usd")).toBe(false)
+    expect(fromOptions.promotionCodes).toEqual(["BW20"])
+  })
+})
+
+describe("promotion scopes", () => {
+  const scopes = [
+    { promotion_id: "promo_b", product_ids: ["prod_2", "prod_1"] },
+    { promotion_id: "promo_a", product_ids: ["prod_1", "prod_2"] },
+    { promotion_id: "promo_c", product_ids: null },
+    { promotion_id: "promo_c", product_ids: ["prod_9"] },
+  ]
+
+  it("owns whole promotions and the products of the others", () => {
+    const owns = promotionScopesOwn(scopes)
+    expect(owns({ promotion_id: "promo_c", product_id: "prod_5" })).toBe(true)
+    expect(owns({ promotion_id: "promo_a", product_id: "prod_2" })).toBe(true)
+    expect(owns({ promotion_id: "promo_a", product_id: "prod_3" })).toBe(false)
+    expect(owns({ promotion_id: "promo_x", product_id: "prod_1" })).toBe(false)
+  })
+
+  it("filters the database for exactly those rows, sharing conditions", () => {
+    expect(ownedPromotionRowsFilter(scopes)).toEqual({
+      $or: [
+        { promotion_id: ["promo_a", "promo_b"], product_id: ["prod_1", "prod_2"] },
+        { promotion_id: ["promo_c"] },
+      ],
+    })
+  })
+
+  it("locks each promotion once, sorted", () => {
+    expect(promotionLockKeys(["promo_b", "promo_a", "promo_b"])).toEqual([
+      "medusa-plugin-omnibus:promotion:promo_a",
+      "medusa-plugin-omnibus:promotion:promo_b",
+    ])
   })
 })
