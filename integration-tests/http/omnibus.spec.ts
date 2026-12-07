@@ -5,6 +5,7 @@ import {
   createCustomerGroupsWorkflow,
   createPriceListsWorkflow,
   createProductsWorkflow,
+  createRegionsWorkflow,
   createSalesChannelsWorkflow,
   deletePriceListsWorkflow,
   linkSalesChannelsToApiKeyWorkflow,
@@ -13,12 +14,13 @@ import {
   updateProductVariantsWorkflow,
 } from "@medusajs/medusa/core-flows"
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
-import type { MedusaContainer } from "@medusajs/framework/types"
-import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
+import type { ILockingModule, IPricingModuleService, MedusaContainer } from "@medusajs/framework/types"
+import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 
 import type { HistoryPoint } from "../../src/lib/types"
 import { OMNIBUS_MODULE } from "../../src/modules/omnibus"
 import type OmnibusModuleService from "../../src/modules/omnibus/service"
+import { recordPriceHistoryWorkflow } from "../../src/workflows"
 
 jest.setTimeout(120_000)
 
@@ -55,6 +57,27 @@ async function historyOf(container: MedusaContainer, variantId: string): Promise
 
 const isOpen = (row: HistoryPoint) => row.valid_to === null
 
+/**
+ * Sets a variant's EUR unit price straight in the Pricing module. No workflow
+ * runs, so no event starts a sync.
+ */
+async function setEurPrice(container: MedusaContainer, variantId: string, amount: number) {
+  const query = container.resolve(ContainerRegistrationKeys.QUERY)
+  const { data } = await query.graph({
+    entity: "variant",
+    fields: ["price_set.id"],
+    filters: { id: variantId },
+  })
+  const priceSetId = (data[0] as { price_set: { id: string } }).price_set.id
+  await container.resolve<IPricingModuleService>(Modules.PRICING).updatePriceSets(priceSetId, {
+    prices: [
+      { amount, currency_code: "eur" },
+      { amount: 90, currency_code: "eur", min_quantity: 5 },
+      { amount: 120, currency_code: "usd" },
+    ],
+  })
+}
+
 medusaIntegrationTestRunner({
   cwd: path.join(__dirname),
   testSuite: ({ api, getContainer, utils }) => {
@@ -78,6 +101,8 @@ medusaIntegrationTestRunner({
       status?: "published" | "draft"
       inChannel?: boolean
       sizes?: string[]
+      /** An extra EUR price that applies only in this region. */
+      regionPrice?: { region_id: string; amount: number }
     }
 
     /** A product with one variant per size, each priced 100 EUR, 120 USD and 90 EUR from 5 units. */
@@ -99,6 +124,15 @@ medusaIntegrationTestRunner({
                   { amount: 100, currency_code: "eur" },
                   { amount: 90, currency_code: "eur", min_quantity: 5 },
                   { amount: 120, currency_code: "usd" },
+                  ...(setup.regionPrice
+                    ? [
+                        {
+                          amount: setup.regionPrice.amount,
+                          currency_code: "eur",
+                          rules: { region_id: setup.regionPrice.region_id },
+                        },
+                      ]
+                    : []),
                 ],
               })),
             },
@@ -288,6 +322,42 @@ medusaIntegrationTestRunner({
       expect((await historyOf(container, medium)).filter(isOpen)).toHaveLength(1)
     })
 
+    it("S16: reads the prices only once it holds the scope's lock", async () => {
+      const variantId = await createMug()
+      const locking = container.resolve<ILockingModule>(Modules.LOCKING)
+      const key = `medusa-plugin-omnibus:variant:${variantId}`
+      await locking.acquire(key, { ownerId: "test", expire: 60 })
+      const run = recordPriceHistoryWorkflow(container).run({ input: { variant_ids: [variantId] } })
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      await setEurPrice(container, variantId, 80)
+      await locking.release(key, { ownerId: "test" })
+
+      const { result } = await run
+      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
+      expect((await historyOf(container, variantId)).filter(isOpen)).toEqual([
+        expect.objectContaining({ amount: 80 }),
+      ])
+    })
+
+    it("S32: a burst of syncs all finish and leave one open row per key", async () => {
+      const { productId, variantIds } = await createProduct({ sizes: ["S", "M", "L"] })
+      for (const id of variantIds) await setEurPrice(container, id, 80)
+      const inputs = Array.from({ length: 15 }, (_, index) =>
+        index % 3 === 0
+          ? { product_ids: [productId] }
+          : { variant_ids: index % 3 === 1 ? variantIds : [variantIds[index % variantIds.length]!] }
+      )
+      const runs = await Promise.all(
+        inputs.map((input) => recordPriceHistoryWorkflow(container).run({ input }))
+      )
+      expect(runs.reduce((sum, run) => sum + run.result.created, 0)).toBe(variantIds.length)
+      for (const id of variantIds) {
+        expect((await historyOf(container, id)).filter(isOpen)).toEqual([
+          expect.objectContaining({ amount: 80 }),
+        ])
+      }
+    })
+
     describe("GET /store/omnibus/prices", () => {
       /** Replaces the recorded history of a variant with the given base rows. */
       async function seed(variantId: string, rows: Array<[number, Date, Date | null]>) {
@@ -298,7 +368,7 @@ medusaIntegrationTestRunner({
           rows.map(([amount, from, to]) => ({
             variant_id: variantId,
             product_id: existing[0]!.product_id,
-            price_set_id: existing[0]!.price_set_id,
+            region_id: null,
             currency_code: "eur",
             price_list_id: null,
             source: "base" as const,
@@ -348,6 +418,29 @@ medusaIntegrationTestRunner({
           amount: 100,
           label: "since_first_record",
         })
+      })
+
+      it("S27: returns the region price when the storefront passes its region", async () => {
+        const { result: regions } = await createRegionsWorkflow(container).run({
+          input: { regions: [{ name: "Poland", currency_code: "eur", countries: ["pl"] }] },
+        })
+        const regionId = regions[0]!.id
+        const variantId = await createMug({ regionPrice: { region_id: regionId, amount: 95 } })
+        const recorded = await omnibus(container).listHistory({
+          variant_ids: [variantId],
+          currency_code: "eur",
+          region_id: regionId,
+        })
+        // Both rows start in the same sync, so their order is not defined.
+        expect(recorded[variantId]!.map((row) => [row.amount, row.region_id]).sort()).toEqual([
+          [100, null],
+          [95, regionId],
+        ].sort())
+
+        const inRegion = await get(`variant_ids=${variantId}&currency_code=eur&region_id=${regionId}`)
+        expect(inRegion.data.prices[variantId].current_amount).toBe(95)
+        const everywhere = await get(`variant_ids=${variantId}&currency_code=eur`)
+        expect(everywhere.data.prices[variantId].current_amount).toBe(100)
       })
 
       it("S26: leaves out unknown variants and variants the storefront may not see", async () => {

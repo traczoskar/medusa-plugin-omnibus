@@ -7,6 +7,16 @@ import {
 import { at } from "./helpers"
 
 describe("zonedDayStart", () => {
+  it("S31: starts the day at the first instant where clocks skip midnight", () => {
+    // Chile moves from 00:00 straight to 01:00 on 6 September 2026.
+    expect(zonedDayStart(at("2026-09-06T12:00:00Z"), "America/Santiago")).toEqual(
+      at("2026-09-06T04:00:00Z")
+    )
+    expect(addCalendarDays(at("2026-09-05T04:00:00Z"), 1, "America/Santiago")).toEqual(
+      at("2026-09-06T04:00:00Z")
+    )
+  })
+
   it("returns local midnight in winter time", () => {
     expect(zonedDayStart(at("2026-03-10T08:00:00Z"), "Europe/Warsaw")).toEqual(
       at("2026-03-09T23:00:00Z")

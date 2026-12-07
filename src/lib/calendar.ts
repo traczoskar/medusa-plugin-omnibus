@@ -55,7 +55,21 @@ function offsetMs(instant: Date, timeZone: string): number {
   return asUtc - Math.floor(instant.getTime() / 1000) * 1000
 }
 
-/** UTC instant of local midnight for a calendar date in `timeZone`. */
+function dayNumber(year: number, month: number, day: number): number {
+  return Date.UTC(year, month - 1, day) / (24 * 60 * 60 * 1000)
+}
+
+function localDayNumber(instant: Date, timeZone: string): number {
+  const parts = zonedParts(instant, timeZone)
+  return dayNumber(parts.year, parts.month, parts.day)
+}
+
+const SEARCH_MS = 3 * 60 * 60 * 1000
+
+/**
+ * UTC instant where a calendar date starts in `timeZone`: local 00:00, or
+ * the first instant of the day where a clock change skips midnight.
+ */
 function localMidnight(
   year: number,
   month: number,
@@ -64,7 +78,26 @@ function localMidnight(
 ): Date {
   const utcMidnight = Date.UTC(year, month - 1, day, 0, 0, 0)
   const guess = new Date(utcMidnight - offsetMs(new Date(utcMidnight), timeZone))
-  return new Date(utcMidnight - offsetMs(guess, timeZone))
+  const candidate = new Date(utcMidnight - offsetMs(guess, timeZone))
+  const target = dayNumber(year, month, day)
+  const parts = zonedParts(candidate, timeZone)
+  if (
+    dayNumber(parts.year, parts.month, parts.day) === target &&
+    parts.hour === 0 &&
+    parts.minute === 0 &&
+    parts.second === 0
+  ) {
+    return candidate
+  }
+  // Midnight does not exist that day: find the first second of the day.
+  let before = Math.floor((candidate.getTime() - SEARCH_MS) / 1000)
+  let onDay = Math.ceil((candidate.getTime() + SEARCH_MS) / 1000)
+  while (onDay - before > 1) {
+    const middle = Math.floor((before + onDay) / 2)
+    if (localDayNumber(new Date(middle * 1000), timeZone) >= target) onDay = middle
+    else before = middle
+  }
+  return new Date(onDay * 1000)
 }
 
 /** Throws a RangeError when `timeZone` is not a valid IANA time zone. */

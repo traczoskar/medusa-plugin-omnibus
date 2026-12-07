@@ -21,7 +21,7 @@ function base(amount: number, overrides: Partial<DesiredRow> = {}): DesiredRow {
     currency_code: "eur",
     price_list_id: null,
     product_id: "prod_1",
-    price_set_id: "pset_1",
+    region_id: null,
     source: "base",
     amount,
     valid_from: null,
@@ -40,18 +40,17 @@ function sale(amount: number, from: string | null, to: string | null, overrides:
   })
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 moduleIntegrationTestRunner<OmnibusModuleService>({
   moduleName: OMNIBUS_MODULE,
   resolve: path.join(__dirname, "../../src/modules/omnibus"),
   pathToMigrations: path.join(__dirname, "../../src/modules/omnibus/migrations"),
   moduleOptions: { timeZone: "Europe/Warsaw", currencies: ["eur"] },
-  testSuite: ({ service }) => {
+  testSuite: ({ service, medusaApp }) => {
+    /** Syncs as if the server clock showed `now`. */
     function sync(scopes: HistoryScope[], rows: DesiredRow[], now: string) {
-      return service.syncHistory(scopes, async () => rows, { now: at(now) })
+      const instance = medusaApp.modules[OMNIBUS_MODULE] as unknown as { currentTime(): Date }
+      jest.spyOn(instance, "currentTime").mockReturnValue(at(now))
+      return service.syncHistory(scopes, rows)
     }
 
     async function rows() {
@@ -97,8 +96,8 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       const history = await service.listHistory({ variant_ids: ["variant_1", "variant_2"], currency_code: "EUR" })
       expect(history.variant_2).toEqual([])
       expect(history.variant_1).toEqual([
-        { amount: 100, source: "base", valid_from: at("2026-03-01T10:00:00Z"), valid_to: at("2026-03-10T10:00:00Z") },
-        { amount: 80, source: "base", valid_from: at("2026-03-10T10:00:00Z"), valid_to: null },
+        { amount: 100, source: "base", region_id: null, valid_from: at("2026-03-01T10:00:00Z"), valid_to: at("2026-03-10T10:00:00Z") },
+        { amount: 80, source: "base", region_id: null, valid_from: at("2026-03-10T10:00:00Z"), valid_to: null },
       ])
     })
 
@@ -123,7 +122,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       const row = {
         variant_id: "variant_1",
         product_id: "prod_1",
-        price_set_id: "pset_1",
+        region_id: null,
         currency_code: "eur",
         amount: 70,
         source: "sale" as const,
@@ -152,8 +151,8 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
     })
 
     it("lists the variants of a product that still have a price", async () => {
-      const second = { variant_id: "variant_2", price_set_id: "pset_2" }
-      const elsewhere = { variant_id: "variant_3", price_set_id: "pset_3", product_id: "prod_2" }
+      const second = { variant_id: "variant_2" }
+      const elsewhere = { variant_id: "variant_3", product_id: "prod_2" }
       await sync(
         [BASE, { kind: "base", variant_id: "variant_2" }, { kind: "base", variant_id: "variant_3" }],
         [base(100), base(100, second), base(100, elsewhere)],
@@ -165,7 +164,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
     })
 
     it("syncs only the variants of a partial list scope", async () => {
-      const other = { variant_id: "variant_2", price_set_id: "pset_2" }
+      const other = { variant_id: "variant_2" }
       await sync([LIST], [sale(70, null, null), sale(60, null, null, other)], "2026-03-01T10:00:00Z")
       await sync(
         [{ kind: "price_list", price_list_id: "plist_1", variant_ids: ["variant_2"] }],
@@ -176,40 +175,9 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       expect(byVariant).toEqual({ variant_1: null, variant_2: "2026-03-05T10:00:00.000Z" })
     })
 
-    it("S16: reads the catalog only after the previous sync of the scope committed", async () => {
-      await sync([BASE], [base(100)], "2026-03-01T10:00:00Z")
-      let catalog = 90
-      let release!: () => void
-      const gate = new Promise<void>((resolve) => (release = resolve))
-      let firstLoaded = false
-      let secondLoaded = false
-
-      const first = service.syncHistory([BASE], async () => {
-        const amount = catalog
-        firstLoaded = true
-        await gate
-        return [base(amount)]
-      })
-      while (!firstLoaded) await sleep(10)
-      catalog = 80
-      const second = service.syncHistory([BASE], async () => {
-        secondLoaded = true
-        return [base(catalog)]
-      })
-      await sleep(300)
-      expect(secondLoaded).toBe(false)
-      release()
-      await Promise.all([first, second])
-
-      const history = await service.listHistory({ variant_ids: ["variant_1"], currency_code: "eur" })
-      const open = history.variant_1!.filter((point) => point.valid_to === null)
-      expect(open).toEqual([expect.objectContaining({ amount: 80 })])
-      expect(history.variant_1!.map((point) => point.amount)).toEqual([100, 90, 80])
-    })
-
     it("S16: concurrent syncs leave one open row per key and no overlap", async () => {
       await Promise.all(
-        [100, 90, 80, 70, 60].map((amount) => service.syncHistory([BASE, LIST], async () => [base(amount), sale(amount - 5, null, null)]))
+        [100, 90, 80, 70, 60].map((amount) => service.syncHistory([BASE, LIST], [base(amount), sale(amount - 5, null, null)]))
       )
       const live = (await rows()).filter((row) => !row.deleted)
       for (const key of [null, "plist_1"]) {
@@ -225,7 +193,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       const row = {
         variant_id: "variant_1",
         product_id: "prod_1",
-        price_set_id: "pset_1",
+        region_id: null,
         currency_code: "eur",
         amount: 100,
         source: "base" as const,
@@ -235,6 +203,57 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       }
       await service.createOmnibusPriceEntries(row)
       await expect(service.createOmnibusPriceEntries({ ...row, amount: 90 })).rejects.toThrow()
+    })
+
+    it("S27: keeps region prices apart from currency prices", async () => {
+      const regional = { region_id: "reg_1" }
+      await sync([BASE], [base(100), base(90, regional)], "2026-03-01T10:00:00Z")
+      await sync([BASE], [base(100), base(85, regional)], "2026-03-10T10:00:00Z")
+      const open = (await rows()).filter((row) => row.valid_to === null)
+      expect(open.map((row) => row.amount).sort()).toEqual([100, 85])
+
+      const currencyOnly = await service.listHistory({ variant_ids: ["variant_1"], currency_code: "eur" })
+      expect(currencyOnly.variant_1!.map((point) => point.amount)).toEqual([100])
+      const withRegion = await service.listHistory({
+        variant_ids: ["variant_1"],
+        currency_code: "eur",
+        region_id: "reg_1",
+      })
+      // Rows that start in the same sync come in no defined order.
+      expect(withRegion.variant_1!.map((point) => [point.amount, point.region_id]).sort()).toEqual([
+        [100, null],
+        [85, "reg_1"],
+        [90, "reg_1"],
+      ].sort())
+    })
+
+    it("the database rejects a second open row for one region key", async () => {
+      const row = {
+        variant_id: "variant_1",
+        product_id: "prod_1",
+        region_id: "reg_1",
+        currency_code: "eur",
+        amount: 90,
+        source: "base" as const,
+        price_list_id: null,
+        valid_from: at("2026-03-01T10:00:00Z"),
+        valid_to: null,
+      }
+      await service.createOmnibusPriceEntries(row)
+      await service.createOmnibusPriceEntries({ ...row, region_id: "reg_2" })
+      await expect(service.createOmnibusPriceEntries({ ...row, amount: 80 })).rejects.toThrow()
+    })
+
+    it("lists only rows that end at or after since, or never end", async () => {
+      await sync([BASE], [base(100)], "2026-03-01T10:00:00Z")
+      await sync([BASE], [base(90)], "2026-03-10T10:00:00Z")
+      await sync([BASE], [base(80)], "2026-03-20T10:00:00Z")
+      const history = await service.listHistory({
+        variant_ids: ["variant_1"],
+        currency_code: "eur",
+        since: at("2026-03-15T00:00:00Z"),
+      })
+      expect(history.variant_1!.map((point) => point.amount)).toEqual([90, 80])
     })
   },
 })

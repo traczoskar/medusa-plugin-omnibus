@@ -3,14 +3,15 @@ import {
   desiredBaseRows,
   desiredPriceListRows,
   inScope,
+  lockKeys,
   mergeScopes,
   scopeLockName,
 } from "../src/lib/scopes"
 import { at, price } from "./helpers"
 
 describe("inScope", () => {
-  const base = { variant_id: "v1", currency_code: "eur", price_list_id: null }
-  const list = { variant_id: "v1", currency_code: "eur", price_list_id: "pl_1" }
+  const base = { variant_id: "v1", currency_code: "eur", price_list_id: null, region_id: null }
+  const list = { variant_id: "v1", currency_code: "eur", price_list_id: "pl_1", region_id: null }
 
   it("matches base rows, list rows and every row of a variant", () => {
     expect(inScope(base, { kind: "base", variant_id: "v1" })).toBe(true)
@@ -47,6 +48,23 @@ describe("mergeScopes", () => {
   })
 })
 
+describe("lockKeys", () => {
+  it("prefixes, dedupes and sorts the keys so every caller locks in one order", () => {
+    expect(
+      lockKeys([
+        { kind: "price_list", price_list_id: "pl_1", variant_ids: ["v2"] },
+        { kind: "variant", variant_id: "v2" },
+        { kind: "base", variant_id: "v1" },
+        { kind: "base", variant_id: "v2" },
+      ])
+    ).toEqual([
+      "medusa-plugin-omnibus:price-list:pl_1",
+      "medusa-plugin-omnibus:variant:v1",
+      "medusa-plugin-omnibus:variant:v2",
+    ])
+  })
+})
+
 describe("scopeLockName", () => {
   it("shares one lock between a variant's base rows and its deletion", () => {
     expect(scopeLockName({ kind: "base", variant_id: "v1" })).toBe(
@@ -79,8 +97,8 @@ describe("desiredBaseRows", () => {
         variant_id: "v1",
         currency_code: "eur",
         price_list_id: null,
+        region_id: null,
         product_id: "prod_1",
-        price_set_id: "pset_1",
         source: "base",
         amount: 100,
         valid_from: null,

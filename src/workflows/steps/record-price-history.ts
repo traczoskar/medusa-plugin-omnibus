@@ -1,8 +1,11 @@
+import type { ILockingModule } from "@medusajs/framework/types"
+import { Modules } from "@medusajs/framework/utils"
 import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk"
 
 import {
   desiredBaseRows,
   desiredPriceListRows,
+  lockKeys,
   mergeScopes,
   type DesiredRow,
   type HistoryScope,
@@ -17,9 +20,8 @@ import {
   loadPriceSetOwners,
   loadVariants,
   loadVariantStates,
-  queryOf,
-  type Query,
 } from "./catalog"
+import { queryOf, type Query } from "../../utils/query"
 
 export type RecordPriceHistoryInput = {
   /** Variants whose prices may have changed, or that were deleted. */
@@ -33,6 +35,9 @@ export type RecordPriceHistoryInput = {
 }
 
 export const recordPriceHistoryStepId = "omnibus-record-price-history"
+
+/** How long a sync waits for another sync of the same scope to finish. */
+const LOCK_TIMEOUT_SECONDS = 60
 
 /** Which history each input touches. Reads only ids, never prices. */
 async function scopesFor(
@@ -102,8 +107,13 @@ async function desiredRowsFor(
 }
 
 /**
- * Syncs the history of whatever the input touched. The prices are read only
- * after the module has locked the touched history (see `syncHistory`).
+ * Syncs the history of whatever the input touched.
+ *
+ * Holds Medusa's lock (the Locking module) on every touched scope while it
+ * reads the current prices and writes, so syncs of one scope run one after
+ * another and the last one wins. No database transaction stays open while
+ * the prices are read. With more than one Medusa process, configure a shared
+ * locking provider (Redis or Postgres).
  *
  * There is no compensation: the history records prices that were shown, and
  * the next sync of the same scope converges it again.
@@ -112,6 +122,7 @@ export const recordPriceHistoryStep = createStep(
   recordPriceHistoryStepId,
   async (input: RecordPriceHistoryInput, { container }) => {
     const omnibus = container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
+    const locking = container.resolve<ILockingModule>(Modules.LOCKING)
     const query = queryOf(container)
     const scopes = await scopesFor(query, omnibus, input)
     if (scopes.length === 0) {
@@ -119,8 +130,17 @@ export const recordPriceHistoryStep = createStep(
     }
     const options = await omnibus.getOptions()
     const currencies = options.currencies ?? (await loadStoreCurrencies(query))
-    const result = await omnibus.syncHistory(scopes, () =>
-      desiredRowsFor(query, scopes, { currencies, priceListTypes: options.priceListTypes })
+    const result = await locking.execute(
+      lockKeys(scopes),
+      async (signal) => {
+        const desired = await desiredRowsFor(query, scopes, {
+          currencies,
+          priceListTypes: options.priceListTypes,
+        })
+        signal?.throwIfAborted()
+        return await omnibus.syncHistory(scopes, desired)
+      },
+      { timeout: LOCK_TIMEOUT_SECONDS }
     )
     return new StepResponse(result)
   }

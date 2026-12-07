@@ -1,5 +1,13 @@
+import { covers } from "./interval"
 import { sameMoney } from "./money"
-import { inScope, keyOf, type DesiredRow, type HistoryScope, type StoredRow } from "./scopes"
+import {
+  inScope,
+  keyOf,
+  type DesiredRow,
+  type HistoryKey,
+  type HistoryScope,
+  type StoredRow,
+} from "./scopes"
 
 export type NewHistoryRow = Omit<DesiredRow, "valid_from"> & { valid_from: Date }
 
@@ -28,10 +36,6 @@ export function isEmptyChanges(changes: HistoryChanges): boolean {
     changes.extend.length === 0 &&
     changes.create.length === 0
   )
-}
-
-function endTime(row: { valid_to: Date | null }): number {
-  return row.valid_to ? row.valid_to.getTime() : Number.POSITIVE_INFINITY
 }
 
 function sameInstant(left: Date | null, right: Date | null): boolean {
@@ -95,9 +99,7 @@ export function planKey(args: {
     changes.drop.push(row.id)
   }
 
-  const current = rows.find(
-    (row) => row.valid_from.getTime() <= time && endTime(row) > time
-  )
+  const current = rows.find((row) => covers(row.valid_from, row.valid_to, time))
   if (
     current &&
     target &&
@@ -130,8 +132,7 @@ export function planScopes(args: {
   desired: readonly DesiredRow[]
   now: Date
 }): HistoryChanges {
-  const owned = (key: { variant_id: string; currency_code: string; price_list_id: string | null }) =>
-    args.scopes.some((scope) => inScope(key, scope))
+  const owned = (key: HistoryKey) => args.scopes.some((scope) => inScope(key, scope))
 
   const rowsByKey = new Map<string, StoredRow[]>()
   for (const row of args.rows) {

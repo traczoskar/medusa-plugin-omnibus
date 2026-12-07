@@ -1,4 +1,5 @@
-import { omnibusForVariant } from "../src/lib/read"
+import { omnibusForVariant, readOmnibus, type HistoryLoader } from "../src/lib/read"
+import type { HistoryPoint } from "../src/lib/types"
 import { WARSAW, at, point } from "./helpers"
 
 describe("omnibusForVariant", () => {
@@ -58,5 +59,87 @@ describe("omnibusForVariant", () => {
     expect(
       omnibusForVariant({ ...WARSAW, entries: [], currencyCode: "eur", now: at("2026-03-12T00:00:00Z") })
     ).toEqual({ current_amount: null, as_of: null, reference: null })
+  })
+})
+
+describe("readOmnibus", () => {
+  /** Serves rows like `listHistory`: those that end at or after `since`, or never end. */
+  function loaderOf(history: Record<string, HistoryPoint[]>) {
+    const calls: Array<{ ids: string[]; since: Date | null }> = []
+    const load: HistoryLoader = async (ids, since) => {
+      calls.push({ ids, since })
+      return Object.fromEntries(
+        ids.map((id) => [
+          id,
+          (history[id] ?? []).filter(
+            (row) => since === null || row.valid_to === null || row.valid_to >= since
+          ),
+        ])
+      )
+    }
+    return { load, calls }
+  }
+
+  const now = at("2026-06-15T12:00:00Z")
+  const recent = [
+    point(100, "2025-01-01T00:00:00Z", "2026-06-14T08:00:00Z"),
+    point(80, "2026-06-14T08:00:00Z"),
+  ]
+  const stable = [
+    point(70, "2025-01-01T00:00:00Z", "2025-03-01T00:00:00Z"),
+    point(120, "2025-03-01T00:00:00Z", "2025-06-01T00:00:00Z"),
+    point(100, "2025-06-01T00:00:00Z"),
+  ]
+
+  it("reads only recent history when it decides the result", async () => {
+    const { load, calls } = loaderOf({ recent })
+    const result = await readOmnibus({
+      ...WARSAW,
+      variantIds: ["recent"],
+      currencyCode: "eur",
+      now,
+      load,
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.since).not.toBeNull()
+    expect(result).toEqual({
+      recent: omnibusForVariant({ ...WARSAW, entries: recent, currencyCode: "eur", now }),
+    })
+  })
+
+  it("reads the whole history of a price that started long ago", async () => {
+    const { load, calls } = loaderOf({ recent, stable })
+    const result = await readOmnibus({
+      ...WARSAW,
+      variantIds: ["recent", "stable", "unknown"],
+      currencyCode: "eur",
+      now,
+      load,
+    })
+    expect(calls.map((call) => call.ids)).toEqual([["recent", "stable", "unknown"], ["stable"]])
+    expect(calls[1]!.since).toBeNull()
+    expect(result.stable).toEqual(
+      omnibusForVariant({ ...WARSAW, entries: stable, currencyCode: "eur", now })
+    )
+    expect(result.stable!.reference).toEqual({ amount: 120, label: "full_window" })
+    expect(result.unknown).toEqual({ current_amount: null, as_of: null, reference: null })
+  })
+
+  it("reads from the window of an explicit step start", async () => {
+    const asOf = at("2025-06-01T00:00:00Z")
+    const { load, calls } = loaderOf({ stable })
+    const result = await readOmnibus({
+      ...WARSAW,
+      variantIds: ["stable"],
+      currencyCode: "eur",
+      now,
+      asOf,
+      load,
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.since!.getTime()).toBeLessThan(at("2025-05-01T00:00:00Z").getTime())
+    expect(result.stable).toEqual(
+      omnibusForVariant({ ...WARSAW, entries: stable, currencyCode: "eur", now, asOf })
+    )
   })
 })

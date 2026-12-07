@@ -1,4 +1,5 @@
 import { addCalendarDays, zonedDayStart } from "./calendar"
+import { endTime, overlaps } from "./interval"
 import { effectiveTimeline, segmentAt, type PriceSegment } from "./timeline"
 import type { HistoryPoint, OmnibusReference } from "./types"
 
@@ -34,13 +35,15 @@ export function omnibusWindow(
   return { start, end }
 }
 
-function endTime(segment: PriceSegment): number {
-  return segment.to ? segment.to.getTime() : Number.POSITIVE_INFINITY
-}
-
 function lowest(segments: readonly PriceSegment[]): number | null {
   if (segments.length === 0) return null
   return Math.min(...segments.map((segment) => segment.amount))
+}
+
+function inWindow(segments: readonly PriceSegment[], window: WindowBounds): PriceSegment[] {
+  const start = window.start.getTime()
+  const end = window.end.getTime()
+  return segments.filter((segment) => overlaps(segment.from, segment.to, start, end))
 }
 
 /** Lowest effective price of every segment that overlaps the window. */
@@ -48,55 +51,68 @@ export function lowestInWindow(
   segments: readonly PriceSegment[],
   window: WindowBounds
 ): number | null {
-  return lowest(
-    segments.filter(
-      (segment) =>
-        segment.from.getTime() < window.end.getTime() &&
-        endTime(segment) > window.start.getTime()
-    )
-  )
+  return lowest(inWindow(segments, window))
 }
 
-/** Lowest effective price before the step in effect at `asOf`. */
-function lowestBeforeStep(
-  segments: readonly PriceSegment[],
-  asOf: Date
-): number | null {
-  const stepStart = (segmentAt(segments, asOf)?.from ?? asOf).getTime()
-  return lowest(segments.filter((segment) => segment.from.getTime() < stepStart))
+/** Some price applied at every moment of the window. Expects segments oldest first. */
+function coversWindow(segments: readonly PriceSegment[], window: WindowBounds): boolean {
+  let reached = window.start.getTime()
+  for (const segment of segments) {
+    if (segment.from.getTime() > reached) return false
+    reached = Math.max(reached, endTime(segment.to))
+    if (reached >= window.end.getTime()) return true
+  }
+  return false
 }
 
 /**
- * Reference price for the reduction that starts at `asOf`: the lowest price
- * customers paid (see `effectiveAmount`) before it.
+ * Reference price for the reduction that starts at `asOf`, from an effective
+ * timeline (see `effectiveTimeline`): the lowest price customers paid before
+ * it.
  *
- * - A price applied before the reduction day: the lowest price in the window.
- *   `full_window` when the history covers the whole window, otherwise
- *   `since_first_record` (the lowest price of the shorter period).
- * - Nothing before the reduction day (the product launched that day): the
- *   lowest price before the step in effect at `asOf`, `since_first_record`.
+ * - A price applied in the window: the lowest of them. `full_window` when a
+ *   price applied at every moment of the window, otherwise
+ *   `since_first_record` (the product is newer than the window, or was off
+ *   sale for part of it).
+ * - No price in the window (the product launched, or came back, on the
+ *   reduction day): the lowest price of that day before the step in effect
+ *   at `asOf`, `since_first_record`.
  *
- * Null when no price applied before the step. The reference is returned even
- * when the current price is not below it: only the storefront knows when it
- * announces a reduction, and it must show the reference whenever it does.
+ * Null when neither applies. The reference is returned even when the current
+ * price is not below it: only the storefront knows when it announces a
+ * reduction, and it must show the reference whenever it does.
  */
+export function referenceFromTimeline(
+  segments: readonly PriceSegment[],
+  asOf: Date,
+  settings: WindowSettings
+): OmnibusReference | null {
+  const window = omnibusWindow(asOf, settings)
+  const overlapping = inWindow(segments, window)
+  const amount = lowest(overlapping)
+  if (amount !== null) {
+    return {
+      amount,
+      label: coversWindow(overlapping, window) ? "full_window" : "since_first_record",
+    }
+  }
+  const dayStart = window.end.getTime()
+  const stepStart = (segmentAt(segments, asOf)?.from ?? asOf).getTime()
+  const sameDay = lowest(
+    segments.filter(
+      (segment) => segment.from.getTime() >= dayStart && segment.from.getTime() < stepStart
+    )
+  )
+  return sameDay === null ? null : { amount: sameDay, label: "since_first_record" }
+}
+
+/** `referenceFromTimeline` for raw history rows. */
 export function resolveOmnibusReference(
   input: ResolveReferenceInput
 ): OmnibusReference | null {
-  const segments = effectiveTimeline(input.entries, input.currencyCode)
-  const first = segments[0]
-  if (!first) return null
-  const window = omnibusWindow(input.asOf, input)
-
-  if (first.from.getTime() < window.end.getTime()) {
-    const amount = lowestInWindow(segments, window)
-    if (amount === null) return null
-    const label =
-      first.from.getTime() <= window.start.getTime()
-        ? "full_window"
-        : "since_first_record"
-    return { amount, label }
-  }
-  const amount = lowestBeforeStep(segments, input.asOf)
-  return amount === null ? null : { amount, label: "since_first_record" }
+  return referenceFromTimeline(
+    effectiveTimeline(input.entries, input.currencyCode),
+    input.asOf,
+    input
+  )
 }

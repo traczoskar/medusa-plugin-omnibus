@@ -7,11 +7,15 @@ import {
 } from "./prices"
 import type { HistoryPoint, HistorySource, PriceListType } from "./types"
 
-/** One variant, one currency, and the base price (`price_list_id: null`) or one price list. */
+/**
+ * One variant, one currency, the base price (`price_list_id: null`) or one
+ * price list, and the whole currency (`region_id: null`) or one region.
+ */
 export type HistoryKey = {
   variant_id: string
   currency_code: string
   price_list_id: string | null
+  region_id: string | null
 }
 
 export type StoredRow = HistoryKey & HistoryPoint & { id: string }
@@ -26,7 +30,6 @@ export type DesiredRow = HistoryKey & {
    * product update for good, so the history is how a product finds it.
    */
   product_id: string
-  price_set_id: string
   source: HistorySource
   amount: number
   valid_from: Date | null
@@ -46,7 +49,7 @@ export type HistoryScope =
   | { kind: "variant"; variant_id: string }
 
 export function keyOf(key: HistoryKey): string {
-  return `${key.variant_id}|${key.currency_code}|${key.price_list_id ?? ""}`
+  return `${key.variant_id}|${key.currency_code}|${key.price_list_id ?? ""}|${key.region_id ?? ""}`
 }
 
 export function inScope(key: HistoryKey, scope: HistoryScope): boolean {
@@ -71,6 +74,16 @@ export function scopeLockName(scope: HistoryScope): string {
   return scope.kind === "price_list"
     ? `price-list:${scope.price_list_id}`
     : `variant:${scope.variant_id}`
+}
+
+/**
+ * Lock keys of the scopes, namespaced so they never collide with another
+ * app's locks and sorted so every caller takes them in the same order.
+ */
+export function lockKeys(scopes: readonly HistoryScope[]): string[] {
+  return [...new Set(scopes.map(scopeLockName))]
+    .map((name) => `medusa-plugin-omnibus:${name}`)
+    .sort()
 }
 
 /**
@@ -106,7 +119,7 @@ export function mergeScopes(scopes: readonly HistoryScope[]): HistoryScope[] {
   return merged
 }
 
-/** The base unit price of a live variant in each tracked currency. */
+/** The base unit price of a live variant in each tracked currency and region. */
 export function desiredBaseRows(
   variant: CatalogVariant,
   currencies: readonly string[]
@@ -120,8 +133,8 @@ export function desiredBaseRows(
     variant_id: variant.id,
     currency_code: price.currency_code,
     price_list_id: null,
+    region_id: price.region_id,
     product_id: variant.product_id,
-    price_set_id: priceSetId,
     source: "base",
     amount: price.amount,
     valid_from: null,
@@ -152,12 +165,12 @@ export function desiredPriceListRows(args: {
       variant_id: owner.variant_id,
       currency_code: price.currency_code,
       price_list_id: list.id,
+      region_id: price.region_id,
     }
     if (!inScope(key, scope)) continue
     rows.push({
       ...key,
       product_id: owner.product_id,
-      price_set_id: price.price_set_id,
       source,
       amount: price.amount,
       valid_from: list.starts_at,

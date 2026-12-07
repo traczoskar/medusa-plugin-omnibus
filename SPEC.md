@@ -18,8 +18,9 @@ offer for a shorter time, the reference covers that shorter period.
 
 - **Unit price**: the price of one unit. Prices with `min_quantity` above 1
   (quantity tiers) are not unit prices.
-- **History key**: variant, currency and, for a price list, its id. A key
-  without a price list holds the base price.
+- **History key**: variant, currency, region (for a price that applies only
+  in one region) and price list. A key without a price list holds the base
+  price; a key without a region holds the price of the whole currency.
 - **History row**: one amount of one key over a half-open interval
   `[valid_from, valid_to)`. `valid_to: null` means no planned end. Each row
   also stores its source: `base`, `sale` or `override`.
@@ -34,23 +35,31 @@ offer for a shorter time, the reference covers that shorter period.
 
 ## Sources
 
-- The base price: a price outside any price list, without rules, for one
-  unit, in a tracked currency.
+- The base price: a price outside any price list, for one unit, in a
+  tracked currency, with no rules or with a single `region_id` rule (a
+  region price).
 - Price lists of a tracked type (`sale` and `override` by default) with
   status `active` and no rules. A list with any rule (customer group, sales
-  channel or anything else) is not a public price and is skipped.
+  channel or anything else) is not a public price and is skipped. Its
+  prices follow the same rules as base prices.
+- A price with any other rule is not a public price and is skipped.
+- When one key has several unit prices (`min_quantity` 1 and none), the
+  lowest counts, as in Medusa.
 - A list row runs from the list's `starts_at` (or the sync time) to its
   `ends_at` (or no end).
 
 ## Effective price
 
-Follows Medusa's own price selection:
+Follows Medusa's own price selection. The rows in effect are ordered: a
+region price before a price of the whole currency, then the lower amount.
+Region rows count only when the storefront passes its region.
 
-1. An `override` list is in effect: the lowest price of every list in
-   effect, even when it is above the base price.
-2. Otherwise a `sale` list is in effect: the lowest sale price, or the base
-   price when that is lower.
-3. Otherwise the base price.
+1. The first list price is an `override`: that price, even when it is above
+   the base price.
+2. It is a `sale`: the sale price, or the original price when that is
+   lower. The original price is the first `override` price, otherwise the
+   first base price.
+3. No list price in effect: the first base price.
 
 A row whose interval ends at or before its start never applied and is
 ignored. Touching stretches with the same effective price at the currency's
@@ -66,21 +75,23 @@ precision are one step.
 - A row that started at the sync time and no longer matches is removed
   instead of ending with zero length. So is a future row that no longer
   matches.
-- Syncs that share a scope run one after another under an advisory lock and
-  read the catalog only after taking it, so the last sync wins.
+- The sync time is the server clock when the sync writes.
+- Syncs that share a scope run one after another. The workflow step holds
+  Medusa's lock (Locking module) on the scope while it reads the catalog
+  and writes, so the last sync wins. No database transaction stays open
+  while the catalog is read. The write also takes a Postgres advisory lock
+  per scope, so concurrent writes never break the history.
 
 ## Reference rules
 
-1. A price applied before the reduction day: the lowest effective price of
-   every step that overlaps the window. Label `full_window` when the history
-   covers the whole window, otherwise `since_first_record` (the history
-   starts inside the window, so the reference covers the shorter period).
-   When no price applied during the window at all, there is no reference
-   (`null`).
-2. Nothing applied before the reduction day (the reduction happened on the
-   day the product launched): the lowest effective price before the step.
-   Label `since_first_record`.
-3. No price before the step: `null`.
+1. A price applied in the window: the lowest effective price of every step
+   that overlaps the window. Label `full_window` when a price applied at
+   every moment of the window, otherwise `since_first_record` (the product
+   is newer than the window, or was off sale for part of it).
+2. No price applied in the window (the product launched, or came back, on
+   the reduction day): the lowest effective price of that day before the
+   step. Label `since_first_record`.
+3. Otherwise `null`.
 
 The reference is returned even when the current price is not below it. Only
 the storefront knows when it announces a reduction, and it must show the
@@ -105,7 +116,7 @@ reference whenever it does.
 | S13 | Two currencies | independent histories |
 | S14 | Reduction on a daylight saving change day | the window still ends at local midnight |
 | S15 | JPY and KWD amounts | compared at 0 and 3 decimals |
-| S16 | Two concurrent syncs of one scope *(integration)* | one open row per key, no overlap |
+| S16 | Two concurrent syncs of one scope *(integration)* | each reads prices only while it holds the scope's lock; one open row per key, no overlap |
 | S17 | A missed event *(planned)* | the reconciliation job repairs the history |
 | S18 | A future list row whose list goes away before it starts | the row is removed and never counts as a price |
 | S19 | A future list moved to another start | the future row moves with it |
@@ -116,6 +127,12 @@ reference whenever it does.
 | S24 | List prices change for one variant *(integration)* | only that variant's rows change |
 | S25 | A variant removed through a product update *(integration)* | its open rows end |
 | S26 | A draft product, a product outside the key's sales channels, an unknown id *(integration)* | left out of the store response |
+| S27 | A region price *(integration)* | its own history; it applies above the currency price when the storefront passes the region |
+| S28 | A product back on sale on the reduction day after a gap longer than the window | the lowest price of that day before the step, `since_first_record` |
+| S29 | Two unit prices of one key (`min_quantity` 1 and none) | the lower one is recorded |
+| S30 | No price for part of the window | the lowest price in the window, `since_first_record` |
+| S31 | A reduction on a day whose local midnight is skipped by a clock change | the window ends at the first moment of that day |
+| S32 | A burst of concurrent syncs *(integration)* | all finish; one open row per key |
 
 ## Invariants
 
@@ -123,8 +140,10 @@ Checked with property-based tests (fast-check):
 
 - **N1**: a history key has at most one open row.
 - **N2**: rows of one key never overlap and every row lasts a positive time.
-- **N3**: a `full_window` reference equals the lowest effective price in the
-  window. A price that starts on the reduction day never changes it.
+- **N3**: a `full_window` reference means some price applied at every
+  moment of the window, and equals the lowest effective price in it. A
+  price that starts on the reduction day never changes it.
 - **N4**: after a sync, a key holds exactly the desired price from the sync
   time on.
 - **N5**: rows that ended by the time of a sync never change.
+- **N6**: the effective timeline gives the effective price at every moment.

@@ -37,6 +37,32 @@ describe("effectiveAmount", () => {
     expect(effectiveAmount(points, moment)).toBe(110)
   })
 
+  it("S27: a region price wins over the currency price, even when higher", () => {
+    const points = [
+      point(100, "2026-01-01T00:00:00Z"),
+      point(110, "2026-01-01T00:00:00Z", null, "base", "reg_pl"),
+    ]
+    expect(effectiveAmount(points, moment)).toBe(110)
+  })
+
+  it("S27: a sale is compared with the region price it replaces", () => {
+    const points = [
+      point(100, "2026-01-01T00:00:00Z"),
+      point(110, "2026-01-01T00:00:00Z", null, "base", "reg_pl"),
+      point(105, "2026-01-01T00:00:00Z", null, "sale"),
+    ]
+    expect(effectiveAmount(points, moment)).toBe(105)
+  })
+
+  it("S27: a region list price wins over a lower list price for every region", () => {
+    const points = [
+      point(110, "2026-01-01T00:00:00Z", null, "base", "reg_pl"),
+      point(90, "2026-01-01T00:00:00Z", null, "sale"),
+      point(108, "2026-01-01T00:00:00Z", null, "sale", "reg_pl"),
+    ]
+    expect(effectiveAmount(points, moment)).toBe(108)
+  })
+
   it("ignores a row that never applied", () => {
     const points = [
       point(100, "2026-01-01T00:00:00Z"),

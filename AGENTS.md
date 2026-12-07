@@ -25,6 +25,7 @@ Node `>= 22.22.0`; `.nvmrc` pins 24 for development. Yarn 4.
   `new Date()` without an argument. Every function that needs the current
   time takes `now`.
 - `src/modules/omnibus/`: the history table and its service.
+- `src/utils/`: helpers for Medusa wiring shared by steps and routes.
 - `src/workflows/`, `src/subscribers/`, `src/api/`: Medusa wiring.
 - `unit-tests/`, `integration-tests/`: tests. Never put tests under
   `src/**/__tests__`: the plugin build would ship them in the npm package.
@@ -38,8 +39,10 @@ Node `>= 22.22.0`; `.nvmrc` pins 24 for development. Yarn 4.
   `price-list.*`). Pricing module events are internal and may change.
 - A module service does not use Query. Cross-module reads happen in
   workflow steps, routes, subscribers, jobs and scripts.
-- History writes go through `syncHistory` only. It takes the advisory
-  locks of every scope in sorted order before reading prices or writing.
+- History writes go through `syncHistory` only. The workflow step holds
+  Medusa's locks on every scope while it reads prices and calls it, and
+  `syncHistory` takes the scopes' advisory locks in sorted order. Never hold
+  a database transaction while reading prices.
 - A new rule needs a scenario in `SPEC.md` and a test.
 
 ## Style

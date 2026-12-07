@@ -29,13 +29,15 @@ export type OmnibusReference = {
 /**
  * One recorded unit price (quantity 1) of one variant in one currency.
  * The interval is half-open: `[valid_from, valid_to)`. `valid_to: null`
- * means the price has no planned end.
+ * means the price has no planned end. `region_id` is set for a price that
+ * applies only in one region, and null for the price of the whole currency.
  */
 export type HistoryPoint = {
   amount: number
   valid_from: Date
   valid_to: Date | null
   source: HistorySource
+  region_id: string | null
 }
 
 /** Article 6a of Directive 98/6/EC: not shorter than 30 days. */

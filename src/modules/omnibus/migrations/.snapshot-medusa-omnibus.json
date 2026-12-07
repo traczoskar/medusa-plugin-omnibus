@@ -54,8 +54,8 @@
           "enumItems": [],
           "mappedType": "text"
         },
-        "price_set_id": {
-          "name": "price_set_id",
+        "currency_code": {
+          "name": "currency_code",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -70,13 +70,29 @@
           "enumItems": [],
           "mappedType": "text"
         },
-        "currency_code": {
-          "name": "currency_code",
+        "price_list_id": {
+          "name": "price_list_id",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "region_id": {
+          "name": "region_id",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -121,22 +137,6 @@
             "override"
           ],
           "mappedType": "enum"
-        },
-        "price_list_id": {
-          "name": "price_list_id",
-          "type": "text",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "enumItems": [],
-          "mappedType": "text"
         },
         "valid_from": {
           "name": "valid_from",
@@ -254,7 +254,16 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"IDX_omnibus_price_entry_one_open_base\" ON \"omnibus_price_entry\" (\"variant_id\", \"currency_code\") WHERE price_list_id IS NULL AND valid_to IS NULL AND deleted_at IS NULL"
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"IDX_omnibus_price_entry_one_open_base\" ON \"omnibus_price_entry\" (\"variant_id\", \"currency_code\") WHERE price_list_id IS NULL AND region_id IS NULL AND valid_to IS NULL AND deleted_at IS NULL"
+        },
+        {
+          "keyName": "IDX_omnibus_price_entry_one_open_base_region",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"IDX_omnibus_price_entry_one_open_base_region\" ON \"omnibus_price_entry\" (\"variant_id\", \"currency_code\", \"region_id\") WHERE price_list_id IS NULL AND region_id IS NOT NULL AND valid_to IS NULL AND deleted_at IS NULL"
         },
         {
           "keyName": "IDX_omnibus_price_entry_one_open_list",
@@ -263,7 +272,16 @@
           "constraint": false,
           "primary": false,
           "unique": false,
-          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"IDX_omnibus_price_entry_one_open_list\" ON \"omnibus_price_entry\" (\"variant_id\", \"currency_code\", \"price_list_id\") WHERE price_list_id IS NOT NULL AND valid_to IS NULL AND deleted_at IS NULL"
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"IDX_omnibus_price_entry_one_open_list\" ON \"omnibus_price_entry\" (\"variant_id\", \"currency_code\", \"price_list_id\") WHERE price_list_id IS NOT NULL AND region_id IS NULL AND valid_to IS NULL AND deleted_at IS NULL"
+        },
+        {
+          "keyName": "IDX_omnibus_price_entry_one_open_list_region",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "CREATE UNIQUE INDEX IF NOT EXISTS \"IDX_omnibus_price_entry_one_open_list_region\" ON \"omnibus_price_entry\" (\"variant_id\", \"currency_code\", \"price_list_id\", \"region_id\") WHERE price_list_id IS NOT NULL AND region_id IS NOT NULL AND valid_to IS NULL AND deleted_at IS NULL"
         },
         {
           "keyName": "IDX_omnibus_price_entry_variant_currency",

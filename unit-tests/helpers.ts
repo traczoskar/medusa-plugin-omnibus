@@ -16,9 +16,10 @@ export function point(
   amount: number,
   from: string,
   to: string | null = null,
-  source: HistorySource = "base"
+  source: HistorySource = "base",
+  regionId: string | null = null
 ): HistoryPoint {
-  return { amount, valid_from: at(from), valid_to: to ? at(to) : null, source }
+  return { amount, valid_from: at(from), valid_to: to ? at(to) : null, source, region_id: regionId }
 }
 
 export function price(overrides: Partial<CatalogPrice> = {}): CatalogPrice {
@@ -29,6 +30,7 @@ export function price(overrides: Partial<CatalogPrice> = {}): CatalogPrice {
     price_list_id: null,
     price_set_id: "pset_1",
     rules_count: 0,
+    region_id: null,
     ...overrides,
   }
 }
@@ -61,8 +63,8 @@ export function desired(
     variant_id: "variant_1",
     currency_code: "eur",
     price_list_id: null,
+    region_id: null,
     product_id: "prod_1",
-    price_set_id: "pset_1",
     source: "base",
     amount,
     valid_from: from ? at(from) : null,

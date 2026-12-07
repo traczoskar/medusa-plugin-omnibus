@@ -1,10 +1,10 @@
 import type { MedusaResponse, MedusaStoreRequest } from "@medusajs/framework/http"
 import { MedusaError } from "@medusajs/framework/utils"
 
-import { omnibusForVariant, type VariantOmnibus } from "../../../../lib/read"
+import { readOmnibus, type VariantOmnibus } from "../../../../lib/read"
 import { OMNIBUS_MODULE } from "../../../../modules/omnibus"
 import type OmnibusModuleService from "../../../../modules/omnibus/service"
-import { queryOf } from "../../../../workflows/steps/catalog"
+import { queryOf } from "../../../../utils/query"
 import type { StoreOmnibusPricesQueryType } from "./validators"
 import { loadVisibleVariantIds } from "./visibility"
 
@@ -17,14 +17,15 @@ export type StoreOmnibusPricesResponse = {
 /**
  * Omnibus data for up to 100 variants in one currency: the current unit
  * price, the start of the step that set it, and the reference price for
- * that step (or for `as_of`, when given). Variants the storefront may not
- * see are left out.
+ * that step (or for `as_of`, when given). With `region_id`, the region's
+ * prices count as Medusa prices them for that region. Variants the
+ * storefront may not see are left out.
  */
 export async function GET(
   req: MedusaStoreRequest<unknown, StoreOmnibusPricesQueryType>,
   res: MedusaResponse<StoreOmnibusPricesResponse>
 ) {
-  const { variant_ids, currency_code, as_of } = req.validatedQuery
+  const { variant_ids, currency_code, region_id, as_of } = req.validatedQuery
   const salesChannelIds = req.publishable_key_context.sales_channel_ids ?? []
   if (salesChannelIds.length === 0) {
     throw new MedusaError(
@@ -37,20 +38,15 @@ export async function GET(
   const variantIds = variant_ids.filter((id) => visible.has(id))
   const omnibus = req.scope.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
   const options = await omnibus.getOptions()
-  const history = await omnibus.listHistory({ variant_ids: variantIds, currency_code })
-  const now = new Date()
-  const asOf = as_of ? new Date(as_of) : null
-
-  const prices: Record<string, VariantOmnibus> = {}
-  for (const variantId of variantIds) {
-    prices[variantId] = omnibusForVariant({
-      entries: history[variantId] ?? [],
-      currencyCode: currency_code,
-      timeZone: options.timeZone,
-      windowDays: options.windowDays,
-      now,
-      asOf,
-    })
-  }
+  const prices = await readOmnibus({
+    variantIds,
+    currencyCode: currency_code,
+    timeZone: options.timeZone,
+    windowDays: options.windowDays,
+    now: new Date(),
+    asOf: as_of ? new Date(as_of) : null,
+    load: (ids, since) =>
+      omnibus.listHistory({ variant_ids: ids, currency_code, region_id, since }),
+  })
   res.json({ currency_code, prices })
 }

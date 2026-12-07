@@ -2,7 +2,7 @@ import fc from "fast-check"
 
 import { planKey, type HistoryChanges } from "../src/lib/plan"
 import type { DesiredRow, StoredRow } from "../src/lib/scopes"
-import { effectiveAmount } from "../src/lib/timeline"
+import { effectiveAmount, effectiveTimeline, segmentAt } from "../src/lib/timeline"
 import type { HistoryPoint, HistorySource } from "../src/lib/types"
 import { omnibusWindow, resolveOmnibusReference } from "../src/lib/window"
 import { WARSAW } from "./helpers"
@@ -51,8 +51,8 @@ function desiredOf(target: NonNullable<Sync["target"]>, now: number): DesiredRow
     variant_id: "variant_1",
     currency_code: "eur",
     price_list_id: "pl_1",
+    region_id: null,
     product_id: "prod_1",
-    price_set_id: "pset_1",
     source: target.source,
     amount: target.amount,
     valid_from: from === null ? null : new Date(from),
@@ -154,33 +154,61 @@ const entryArb: fc.Arbitrary<HistoryPoint> = fc
     fromOffsetH: fc.integer({ min: -120 * 24, max: 24 }),
     durationH: fc.option(fc.integer({ min: 1, max: 60 * 24 }), { nil: null }),
     source: fc.constantFrom("base" as const, "sale" as const, "override" as const),
+    region: fc.constantFrom(null, "reg_1"),
   })
-  .map(({ amount, fromOffsetH, durationH, source }) => {
+  .map(({ amount, fromOffsetH, durationH, source, region }) => {
     const from = T0 + 90 * DAY + fromOffsetH * HOUR
     return {
       amount,
       valid_from: new Date(from),
       valid_to: durationH === null ? null : new Date(from + durationH * HOUR),
       source,
+      region_id: region,
     }
   })
 
 const asOfArb = fc.integer({ min: 0, max: 48 }).map((offsetH) => new Date(T0 + 90 * DAY + offsetH * HOUR))
 
-/** Lowest effective price over the window, probing every instant where a price can change. */
-function bruteForceLowest(entries: HistoryPoint[], start: number, finish: number): number | null {
+/** Every instant in `[start, finish)` where the effective price can change. */
+function probes(entries: HistoryPoint[], start: number, finish: number): number[] {
   const instants = new Set([start])
   for (const entry of entries) {
     for (const time of [entry.valid_from.getTime(), entry.valid_to?.getTime()]) {
       if (time !== undefined && time > start && time < finish) instants.add(time)
     }
   }
-  const amounts = [...instants].flatMap((time) => {
-    const amount = effectiveAmount(entries, new Date(time))
-    return amount === null ? [] : [amount]
-  })
-  return amounts.length === 0 ? null : Math.min(...amounts)
+  return [...instants]
 }
+
+/** Lowest effective price over the window, and whether some price applied throughout. */
+function bruteForceWindow(entries: HistoryPoint[], start: number, finish: number) {
+  const amounts = probes(entries, start, finish).map((time) =>
+    effectiveAmount(entries, new Date(time))
+  )
+  const applied = amounts.filter((amount): amount is number => amount !== null)
+  return {
+    lowest: applied.length === 0 ? null : Math.min(...applied),
+    covered: applied.length === amounts.length,
+  }
+}
+
+describe("timeline invariants", () => {
+  it("N6: the timeline gives the effective price at every instant", () => {
+    fc.assert(
+      fc.property(fc.array(entryArb, { maxLength: 16 }), (entries) => {
+        const timeline = effectiveTimeline(entries, "eur")
+        for (const time of probes(entries, 0, Number.POSITIVE_INFINITY)) {
+          for (const at of [time, time + HOUR / 2]) {
+            expect(segmentAt(timeline, new Date(at))?.amount ?? null).toBe(
+              effectiveAmount(entries, new Date(at))
+            )
+          }
+        }
+      }),
+      { numRuns: 1000 }
+    )
+  })
+})
 
 describe("reference invariants", () => {
   it("N3: a full_window reference is the lowest price customers paid in the window", () => {
@@ -189,9 +217,10 @@ describe("reference invariants", () => {
         const reference = resolveOmnibusReference({ ...WARSAW, entries, asOf, currencyCode: "eur" })
         if (reference?.label !== "full_window") return
         const window = omnibusWindow(asOf, WARSAW)
-        expect(reference.amount).toBe(
-          bruteForceLowest(entries, window.start.getTime(), window.end.getTime())
-        )
+        expect(bruteForceWindow(entries, window.start.getTime(), window.end.getTime())).toEqual({
+          lowest: reference.amount,
+          covered: true,
+        })
       }),
       { numRuns: 1000 }
     )
@@ -213,6 +242,7 @@ describe("reference invariants", () => {
             valid_from: new Date(dayStart + minutesIntoDay * 60 * 1000),
             valid_to: null,
             source: "override",
+            region_id: null,
           }
           expect(resolveOmnibusReference({ ...input, entries: [...entries, sameDay] })).toEqual(before)
         }

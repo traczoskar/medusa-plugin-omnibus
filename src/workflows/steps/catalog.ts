@@ -1,17 +1,13 @@
-import type { MedusaContainer, RemoteQueryFunction } from "@medusajs/framework/types"
-import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
-
 import { toDate } from "../../lib/calendar"
 import { toAmount } from "../../lib/money"
 import type { CatalogPrice, CatalogPriceList, CatalogVariant, PriceSetOwner } from "../../lib/prices"
+import type { Query } from "../../utils/query"
 
 /**
  * Reads the catalog through Query and normalizes it into the strict types of
  * `src/lib/prices.ts`. Anything the plugin cannot read safely is dropped
  * here, so the pure code never guesses.
  */
-
-export type Query = Omit<RemoteQueryFunction, symbol>
 
 const CHUNK = 500
 
@@ -22,6 +18,9 @@ const PRICE_FIELDS = [
   "price_list_id",
   "price_set_id",
   "rules_count",
+  "price_rules.attribute",
+  "price_rules.operator",
+  "price_rules.value",
 ]
 
 type UnknownRecord = Record<string, unknown>
@@ -35,6 +34,21 @@ function asRecord(value: unknown): UnknownRecord | null {
 function readString(record: UnknownRecord | null, key: string): string | null {
   const value = record?.[key]
   return typeof value === "string" && value.length > 0 ? value : null
+}
+
+/** A non-negative integer, such as a count of rules. */
+function toCount(value: unknown): number | null {
+  const count = toAmount(value)
+  return count !== null && Number.isInteger(count) && count >= 0 ? count : null
+}
+
+/** The region of a price whose only rule is `region_id = <id>`. */
+function regionOf(rules: unknown): string | null {
+  if (!Array.isArray(rules) || rules.length !== 1) return null
+  const rule = asRecord(rules[0])
+  if (readString(rule, "attribute") !== "region_id") return null
+  if ((readString(rule, "operator") ?? "eq") !== "eq") return null
+  return readString(rule, "value")
 }
 
 function chunks(items: readonly string[]): string[][] {
@@ -52,7 +66,7 @@ function toCatalogPrice(value: unknown): CatalogPrice | null {
   const amount = toAmount(record.amount)
   const currencyCode = readString(record, "currency_code")
   const priceSetId = readString(record, "price_set_id")
-  const rulesCount = toAmount(record.rules_count)
+  const rulesCount = toCount(record.rules_count)
   if (amount === null || !currencyCode || !priceSetId || rulesCount === null) {
     return null
   }
@@ -63,6 +77,7 @@ function toCatalogPrice(value: unknown): CatalogPrice | null {
     price_list_id: readString(record, "price_list_id"),
     price_set_id: priceSetId,
     rules_count: rulesCount,
+    region_id: rulesCount === 1 ? regionOf(record.price_rules) : null,
   }
 }
 
@@ -90,7 +105,7 @@ function toCatalogVariant(value: unknown): CatalogVariant | null {
 function toCatalogPriceList(value: unknown): CatalogPriceList | null {
   const record = asRecord(value)
   const id = readString(record, "id")
-  const rulesCount = toAmount(record?.rules_count)
+  const rulesCount = toCount(record?.rules_count)
   if (!record || !id || rulesCount === null) return null
   return {
     id,
@@ -101,10 +116,6 @@ function toCatalogPriceList(value: unknown): CatalogPriceList | null {
     rules_count: rulesCount,
     prices: toCatalogPrices(record.prices),
   }
-}
-
-export function queryOf(container: MedusaContainer): Query {
-  return container.resolve(ContainerRegistrationKeys.QUERY)
 }
 
 /**

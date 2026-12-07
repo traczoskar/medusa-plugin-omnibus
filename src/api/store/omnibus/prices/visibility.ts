@@ -1,4 +1,4 @@
-import type { Query } from "../../../../workflows/steps/catalog"
+import type { Query } from "../../../../utils/query"
 
 type VariantVisibility = {
   id: string

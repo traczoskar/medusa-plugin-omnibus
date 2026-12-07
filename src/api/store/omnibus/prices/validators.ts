@@ -20,6 +20,7 @@ export const StoreOmnibusPricesQuery = z.object({
     .string()
     .regex(/^[a-zA-Z]{3}$/, "Use an ISO 4217 currency code")
     .transform((code) => code.toLowerCase()),
+  region_id: z.string().trim().min(1).optional(),
   as_of: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), { message: "Use an ISO 8601 date" })

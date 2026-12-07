@@ -9,6 +9,8 @@ export type CatalogPrice = {
   price_list_id: string | null
   price_set_id: string
   rules_count: number
+  /** The region of a price whose only rule is `region_id`, otherwise null. */
+  region_id: string | null
 }
 
 /** A variant with every price of its price set. */
@@ -41,9 +43,18 @@ export function isUnitQuantity(minQuantity: number | null): boolean {
 }
 
 /**
- * One unit price per price set and tracked currency. Prices with rules (a
- * region, for example) and quantity tiers are skipped. A price without
- * `min_quantity` wins over an explicit minimum of 1.
+ * Whether every customer of a currency or region gets the price: it has no
+ * rules, or its only rule is a region. Any other rule (a customer group, for
+ * example) limits who gets it.
+ */
+export function isPublicPrice(price: Pick<CatalogPrice, "rules_count" | "region_id">): boolean {
+  return price.rules_count === 0 || (price.rules_count === 1 && price.region_id !== null)
+}
+
+/**
+ * One unit price per price set, tracked currency and region, picked the way
+ * Medusa prices a single unit: among public prices without a minimum
+ * quantity above 1, the lowest amount. Quantity tiers are skipped.
  */
 export function pickUnitPrices(
   prices: readonly CatalogPrice[],
@@ -53,12 +64,10 @@ export function pickUnitPrices(
   const picked = new Map<string, CatalogPrice>()
   for (const price of prices) {
     if (!tracked.has(price.currency_code)) continue
-    if (price.rules_count > 0 || !isUnitQuantity(price.min_quantity)) continue
-    const key = `${price.price_set_id}|${price.currency_code}`
+    if (!isPublicPrice(price) || !isUnitQuantity(price.min_quantity)) continue
+    const key = `${price.price_set_id}|${price.currency_code}|${price.region_id ?? ""}`
     const current = picked.get(key)
-    if (!current || (price.min_quantity === null && current.min_quantity !== null)) {
-      picked.set(key, price)
-    }
+    if (!current || price.amount < current.amount) picked.set(key, price)
   }
   return [...picked.values()]
 }

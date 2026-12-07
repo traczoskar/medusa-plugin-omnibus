@@ -10,15 +10,15 @@ import {
 import { resolveOptions, type ResolvedOmnibusOptions } from "../../lib/options"
 import { isEmptyChanges, planScopes, type HistoryChanges } from "../../lib/plan"
 import {
+  lockKeys,
   mergeScopes,
-  scopeLockName,
   type DesiredRow,
   type HistoryScope,
   type StoredRow,
 } from "../../lib/scopes"
 import type { HistoryPoint } from "../../lib/types"
 import OmnibusPriceEntry from "./models/omnibus-price-entry"
-import { advisoryLockNames, LOCK_SQL } from "./sql"
+import { LOCK_SQL } from "./sql"
 
 type PriceEntry = InferEntityType<typeof OmnibusPriceEntry>
 
@@ -33,16 +33,32 @@ export type HistorySyncResult = {
   created: number
 }
 
+export type ListHistoryInput = {
+  variant_ids: string[]
+  currency_code: string
+  /** Also return the prices of this region. Default: only currency prices. */
+  region_id?: string | null
+  /** Only rows that end at or after this moment, or never end. Default: all. */
+  since?: Date | null
+}
+
+function toHistoryPoint(entry: PriceEntry): HistoryPoint {
+  return {
+    amount: Number(entry.amount),
+    valid_from: entry.valid_from,
+    valid_to: entry.valid_to,
+    source: entry.source,
+    region_id: entry.region_id,
+  }
+}
+
 function toStoredRow(entry: PriceEntry): StoredRow {
   return {
     id: entry.id,
     variant_id: entry.variant_id,
     currency_code: entry.currency_code,
     price_list_id: entry.price_list_id,
-    amount: Number(entry.amount),
-    source: entry.source,
-    valid_from: entry.valid_from,
-    valid_to: entry.valid_to,
+    ...toHistoryPoint(entry),
   }
 }
 
@@ -69,10 +85,10 @@ function ownedRowsFilter(scopes: readonly HistoryScope[]): Record<string, unknow
 /**
  * The history table and its writer.
  *
- * Use `listHistory` and `syncHistory`. The CRUD methods that `MedusaService`
- * generates for `OmnibusPriceEntry` skip the locks and the planner, so they
- * can break the history; they exist because Medusa generates them, and are
- * not part of the plugin's API.
+ * Use `listHistory`, `listRecordedVariantIds` and `syncHistory`. The CRUD
+ * methods that `MedusaService` generates for `OmnibusPriceEntry` skip the
+ * locks and the planner, so they can break the history; they exist because
+ * Medusa generates them, and are not part of the plugin's API.
  */
 class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
   protected readonly options_: ResolvedOmnibusOptions
@@ -95,7 +111,7 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
   /** History of each variant in one currency, oldest first. */
   @InjectManager()
   async listHistory(
-    input: { variant_ids: string[]; currency_code: string },
+    input: ListHistoryInput,
     @MedusaContext() sharedContext: Context = {}
   ): Promise<Record<string, HistoryPoint[]>> {
     const ids = [...new Set(input.variant_ids.filter(Boolean))]
@@ -103,14 +119,23 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
       ids.map((id) => [id, []])
     )
     if (ids.length === 0) return history
+    const regions: Array<Record<string, unknown>> = [{ region_id: null }]
+    if (input.region_id) regions.push({ region_id: input.region_id })
+    const conditions: Array<Record<string, unknown>> = [{ $or: regions }]
+    if (input.since) {
+      conditions.push({ $or: [{ valid_to: null }, { valid_to: { $gte: input.since } }] })
+    }
     const entries = await this.omnibusPriceEntryService_.list(
-      { variant_id: ids, currency_code: input.currency_code.toLowerCase() },
+      {
+        variant_id: ids,
+        currency_code: input.currency_code.toLowerCase(),
+        $and: conditions,
+      },
       { take: null, order: { valid_from: "ASC" } },
       sharedContext
     )
     for (const entry of entries) {
-      const { amount, valid_from, valid_to, source } = toStoredRow(entry)
-      history[entry.variant_id]?.push({ amount, valid_from, valid_to, source })
+      history[entry.variant_id]?.push(toHistoryPoint(entry))
     }
     return history
   }
@@ -136,40 +161,41 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
   }
 
   /**
-   * Makes the history of `scopes` match the catalog, in one transaction.
+   * Makes the history of `scopes` match `desired` from now on, in one short
+   * transaction.
    *
-   * Takes every scope's advisory lock first and only then calls `loadDesired`
-   * to read the current prices. Whoever held a lock before has committed, so
-   * a sync never writes prices older than the ones already recorded.
-   *
-   * `now` defaults to the moment after `loadDesired` returns. Pass it only to
-   * import a known past state (and in tests).
+   * The caller holds the scopes' locks while it reads `desired` and calls
+   * this, so syncs of one scope never interleave (see
+   * `recordPriceHistoryWorkflow`). The transaction also takes an advisory
+   * lock per scope, so concurrent writes of one scope never break the history
+   * even when the caller's lock does not span processes.
    */
   @InjectManager()
   async syncHistory(
     scopes: HistoryScope[],
-    loadDesired: () => Promise<DesiredRow[]>,
-    options: { now?: Date } = {},
+    desired: DesiredRow[],
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
-    return await this.syncHistory_(scopes, loadDesired, options, sharedContext)
+    return await this.syncHistory_(scopes, desired, sharedContext)
+  }
+
+  /** The sync's "now". A method so tests can move the clock. */
+  protected currentTime(): Date {
+    return new Date()
   }
 
   @InjectTransactionManager()
   protected async syncHistory_(
     scopes: HistoryScope[],
-    loadDesired: () => Promise<DesiredRow[]>,
-    options: { now?: Date },
+    desired: DesiredRow[],
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
     const owned = mergeScopes(scopes)
     if (owned.length === 0) return { dropped: 0, ended: 0, extended: 0, created: 0 }
 
     const manager = sharedContext.transactionManager as SqlEntityManager
-    await manager.execute(LOCK_SQL, [advisoryLockNames(owned.map(scopeLockName))], "all")
-
-    const desired = await loadDesired()
-    const now = options.now ?? new Date()
+    await manager.execute(LOCK_SQL, [lockKeys(owned)], "all")
+    const now = this.currentTime()
     const entries = await this.omnibusPriceEntryService_.list(
       ownedRowsFilter(owned),
       { take: null },

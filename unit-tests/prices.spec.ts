@@ -18,11 +18,23 @@ describe("pickUnitPrices", () => {
     expect(pickUnitPrices([price({ rules_count: 1 }), price({ currency_code: "usd" })], ["eur"])).toEqual([])
   })
 
-  it("keeps one price per price set and currency, preferring no minimum", () => {
+  it("S29: keeps the lowest unit price, as Medusa prices one unit", () => {
     const withMinimum = price({ amount: 90, min_quantity: 1 })
     const withoutMinimum = price({ amount: 100 })
-    expect(pickUnitPrices([withMinimum, withoutMinimum], ["EUR"])).toEqual([withoutMinimum])
-    expect(pickUnitPrices([withoutMinimum, withMinimum], ["eur"])).toEqual([withoutMinimum])
+    expect(pickUnitPrices([withMinimum, withoutMinimum], ["EUR"])).toEqual([withMinimum])
+    expect(pickUnitPrices([withoutMinimum, withMinimum], ["eur"])).toEqual([withMinimum])
+  })
+
+  it("S27: keeps a region price apart from the currency price", () => {
+    const currency = price({ amount: 100 })
+    const region = price({ amount: 110, rules_count: 1, region_id: "reg_pl" })
+    expect(pickUnitPrices([currency, region], ["eur"])).toEqual([currency, region])
+  })
+
+  it("S11: skips a price with any rule but a region", () => {
+    const group = price({ amount: 50, rules_count: 1 })
+    const regionAndGroup = price({ amount: 60, rules_count: 2, region_id: "reg_pl" })
+    expect(pickUnitPrices([group, regionAndGroup], ["eur"])).toEqual([])
   })
 
   it("S13: keeps each tracked currency", () => {

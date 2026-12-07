@@ -165,6 +165,30 @@ describe("resolveOmnibusReference", () => {
     expect(resolve(entries, "2026-03-01T09:00:00Z")).toEqual({ amount: 80, label: "full_window" })
   })
 
+  it("S28: a product back on sale after a gap cites only the day it came back", () => {
+    const entries = [
+      point(50, "2026-01-01T00:00:00Z", "2026-01-10T00:00:00Z"),
+      point(100, "2026-03-10T06:00:00Z", "2026-03-10T10:00:00Z"),
+      point(80, "2026-03-10T10:00:00Z"),
+    ]
+    expect(resolve(entries, "2026-03-10T10:00:00Z")).toEqual({
+      amount: 100,
+      label: "since_first_record",
+    })
+  })
+
+  it("S30: a gap in the window makes the reference since_first_record", () => {
+    const entries = [
+      point(90, "2026-01-01T00:00:00Z", "2026-01-15T00:00:00Z"),
+      point(100, "2026-03-05T00:00:00Z", "2026-03-10T08:00:00Z"),
+      point(80, "2026-03-10T08:00:00Z"),
+    ]
+    expect(resolve(entries, "2026-03-10T08:00:00Z")).toEqual({
+      amount: 100,
+      label: "since_first_record",
+    })
+  })
+
   it("S22: a sale priced above the base price is not what customers paid", () => {
     const entries = [
       point(100, "2026-01-01T00:00:00Z", "2026-03-10T08:00:00Z"),
