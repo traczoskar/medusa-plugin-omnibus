@@ -84,6 +84,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         priceListTypes: ["sale", "override"],
         maxConcurrentSyncs: null,
         reconcile: true,
+        admin: true,
       })
     })
 
