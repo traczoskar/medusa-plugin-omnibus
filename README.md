@@ -336,6 +336,7 @@ What is left out, because the discount depends on the cart or the customer:
 | `fixed_across` | A fixed amount spread across the cart (`allocation: across`). |
 | `once` | A discount applied once per cart. |
 | `target_rules` | A target rule the plugin cannot evaluate, such as a numeric operator. |
+| `customer_budget` | A campaign budget per customer, which Medusa skips in a guest cart. |
 | `fixed_tax` | A fixed amount whose tax setting differs from the prices of its currency. |
 | `used_up` | Its limit or its campaign's budget is used up. |
 

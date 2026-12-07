@@ -41,6 +41,8 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
     starts_at?: Date
     /** A campaign budget of this many uses. */
     usage_limit?: number
+    /** An existing campaign to add the promotion to. */
+    campaign_id?: string
   }
 
   /** Creates a promotion through the admin API, like the admin dashboard. */
@@ -63,6 +65,7 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
           target_rules: setup.target_rules ?? [],
         },
         rules: setup.rules ?? [],
+        ...(setup.campaign_id ? { campaign_id: setup.campaign_id } : {}),
         ...(setup.starts_at || setup.usage_limit
           ? {
               campaign: {
@@ -277,7 +280,7 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
     ])
   })
 
-  it("P11: an order that uses up a campaign budget ends the promotion's rows", async () => {
+  it("P11: an order that uses up a campaign budget ends the rows of the campaign's promotions", async () => {
     const { productId, variantIds } = await createProduct()
     const variantId = variantIds[0]!
     await seedHistory(container, variantId, [[100, daysAgo(60), null]])
@@ -288,20 +291,26 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
       target_rules: [productRule(productId)],
       usage_limit: 1,
     })
-    await waitFor(() => promotionRows(productId), (found) => found.length === 1)
-
-    // Completing a cart counts the use without a promotion event.
     const promotions = container.resolve<IPromotionModuleService>(Modules.PROMOTION)
     const [promotion] = await promotions.listPromotions(
       { id: [promotionId] },
       { relations: ["campaign", "campaign.budget"] }
     )
-    await promotions.updateCampaigns({
-      id: promotion!.campaign!.id,
-      budget: { used: 1 },
+    const campaignId = promotion!.campaign!.id
+    // Another promotion of the same campaign, not in the order.
+    await createPromotion(headers, {
+      code: "SIBLING5",
+      type: "fixed",
+      value: 5,
+      target_rules: [productRule(productId)],
+      campaign_id: campaignId,
     })
+    await waitFor(() => promotionRows(productId), (found) => found.length === 2)
+
+    // Completing a cart counts the use without a promotion event.
+    await promotions.updateCampaigns({ id: campaignId, budget: { used: 1 } })
     await settle()
-    expect((await promotionRows(productId)).filter(isOpen)).toHaveLength(1)
+    expect((await promotionRows(productId)).filter(isOpen)).toHaveLength(2)
 
     const order = await container.resolve<IOrderModuleService>(Modules.ORDER).createOrders({
       currency_code: "eur",

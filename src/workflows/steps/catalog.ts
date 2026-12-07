@@ -1,5 +1,5 @@
 import { toAmount } from "../../lib/money"
-import { toCount, toDate } from "../../lib/parse"
+import { asRecord, readString, toCount, toDate } from "../../lib/parse"
 import {
   publicPriceListType,
   type CatalogPrice,
@@ -9,15 +9,13 @@ import {
 } from "../../lib/prices"
 import type { HistoryScope } from "../../lib/scopes"
 import type { PriceListType } from "../../lib/types"
-import type { Query } from "../../utils/query"
+import { chunks, type Query } from "../../utils/query"
 
 /**
  * Reads the catalog through Query and normalizes it into the strict types of
  * `src/lib/prices.ts`. Anything the plugin cannot read safely is dropped
  * here, so the pure code never guesses.
  */
-
-const CHUNK = 500
 
 const PRICE_LIST_FIELDS = ["id", "type", "status", "starts_at", "ends_at", "rules_count"]
 
@@ -33,19 +31,6 @@ const PRICE_FIELDS = [
   "price_rules.value",
 ]
 
-type UnknownRecord = Record<string, unknown>
-
-export function asRecord(value: unknown): UnknownRecord | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as UnknownRecord)
-    : null
-}
-
-export function readString(record: UnknownRecord | null, key: string): string | null {
-  const value = record?.[key]
-  return typeof value === "string" && value.length > 0 ? value : null
-}
-
 /** The region of a price whose only rule is `region_id = <id>`. */
 function regionOf(rules: unknown): string | null {
   if (!Array.isArray(rules) || rules.length !== 1) return null
@@ -53,15 +38,6 @@ function regionOf(rules: unknown): string | null {
   if (readString(rule, "attribute") !== "region_id") return null
   if ((readString(rule, "operator") ?? "eq") !== "eq") return null
   return readString(rule, "value")
-}
-
-export function chunks(items: readonly string[]): string[][] {
-  const unique = [...new Set(items.filter(Boolean))]
-  const result: string[][] = []
-  for (let index = 0; index < unique.length; index += CHUNK) {
-    result.push(unique.slice(index, index + CHUNK))
-  }
-  return result
 }
 
 function toCatalogPrice(value: unknown): CatalogPrice | null {

@@ -13,6 +13,7 @@ const SKIP_LABELS: Record<PromotionSkip, string> = {
   target_rules: "Has a target rule the plugin cannot evaluate",
   fixed_across: "Spreads a fixed amount across the cart",
   once: "Applies once per cart",
+  customer_budget: "Campaign budget per customer",
   fixed_tax: "Fixed amount with another tax setting than the prices",
   no_value: "Has no discount value",
   used_up: "Its limit or budget is used up",

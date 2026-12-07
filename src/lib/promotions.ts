@@ -47,7 +47,9 @@ export function isTargetRuleOperator(operator: string): operator is TargetRuleOp
 }
 
 /** Whether the plugin can evaluate a rule exactly like Medusa. */
-export function isSupportedTargetRule(rule: PromotionRule): boolean {
+export function isSupportedTargetRule(
+  rule: PromotionRule
+): rule is PromotionRule & { attribute: TargetRuleAttribute; operator: TargetRuleOperator } {
   return (
     isTargetRuleAttribute(rule.attribute) &&
     isTargetRuleOperator(rule.operator) &&
@@ -103,8 +105,7 @@ export function matchesTargetRules(
   if (!product.discountable) return false
   return rules.every((rule) => {
     if (!isSupportedTargetRule(rule)) return false
-    const attribute = rule.attribute as TargetRuleAttribute
-    return evaluate(rule.values, rule.operator as TargetRuleOperator, valuesOf(product, attribute))
+    return evaluate(rule.values, rule.operator, valuesOf(product, rule.attribute))
   })
 }
 
@@ -200,6 +201,8 @@ export type CatalogPromotion = {
  * - `shipping`: a discount on shipping, not on a product;
  * - `cart_rules`: it has conditions on the cart or the customer (customer
  *   group, region, country, sales channel, cart totals);
+ * - `customer_budget`: its campaign budget counts per customer, so Medusa
+ *   leaves it out of a guest cart and of a customer who used it up;
  * - `target_rules`: a target rule the plugin cannot evaluate like Medusa;
  * - `fixed_across` / `once`: the discount of one unit depends on the cart;
  * - `fixed_tax`: a fixed amount whose tax setting differs from the prices
@@ -213,6 +216,7 @@ export type PromotionSkipReason =
   | "buyget"
   | "shipping"
   | "cart_rules"
+  | "customer_budget"
   | "target_rules"
   | "fixed_across"
   | "once"
@@ -281,6 +285,7 @@ function promotionKind(promotion: CatalogPromotion, settings: PromotionSettings)
   if (promotion.type === "buyget") return { recorded: false, reason: "buyget" }
   if (method.target_type === "shipping_methods") return { recorded: false, reason: "shipping" }
   if (promotion.rules.length > 0) return { recorded: false, reason: "cart_rules" }
+  if (isPerCustomerBudget(promotion)) return { recorded: false, reason: "customer_budget" }
   if (!method.target_rules.every(isSupportedTargetRule)) {
     return { recorded: false, reason: "target_rules" }
   }
@@ -306,9 +311,14 @@ function promotionKind(promotion: CatalogPromotion, settings: PromotionSettings)
   }
 }
 
+/** Whether the campaign budget counts per customer (`use_by_attribute`, `spend_by_attribute`). */
+function isPerCustomerBudget(promotion: CatalogPromotion): boolean {
+  return promotion.campaign?.budget?.type.endsWith("_by_attribute") ?? false
+}
+
 /**
  * Whether a promotion can still be used: its own limit and its campaign's
- * spend or usage budget are not used up. Budgets per customer never end it.
+ * spend or usage budget are not used up.
  */
 function promotionHasBudget(promotion: CatalogPromotion): boolean {
   if (promotion.limit !== null && (promotion.used ?? 0) >= promotion.limit) return false

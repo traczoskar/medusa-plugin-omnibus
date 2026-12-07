@@ -15,8 +15,8 @@ type OrderAdjustments = {
 /**
  * An order uses up the limit of a promotion, or its campaign's budget,
  * without a promotion event. Ends the rows of the promotions of the order
- * that it used up, so the price stops including them at once instead of at
- * the next full sync.
+ * that it used up, and of the other promotions of their campaigns, so the
+ * price stops including them at once instead of at the next full sync.
  */
 export default async function omnibusPromotionBudgetHandler({
   event,
@@ -45,14 +45,20 @@ export default async function omnibusPromotionBudgetHandler({
       loadTaxInclusiveCurrencies(query),
     ])
     const settings = promotionSettings(options.promotionCodes, taxInclusive)
-    const usedUp = [...promotions.values()]
-      .filter((promotion) => {
-        const decision = promotionDecision(promotion, settings)
-        return !decision.recorded && decision.reason === "used_up"
-      })
-      .map((promotion) => promotion.id)
+    const usedUp = [...promotions.values()].filter((promotion) => {
+      const decision = promotionDecision(promotion, settings)
+      return !decision.recorded && decision.reason === "used_up"
+    })
     if (usedUp.length === 0) return
-    await recordPromotionHistoryWorkflow(container).run({ input: { promotion_ids: usedUp } })
+    // A campaign budget used up ends every promotion of the campaign.
+    await recordPromotionHistoryWorkflow(container).run({
+      input: {
+        promotion_ids: usedUp.map((promotion) => promotion.id),
+        campaign_ids: [
+          ...new Set(usedUp.flatMap((promotion) => (promotion.campaign ? [promotion.campaign.id] : []))),
+        ],
+      },
+    })
   } catch (error) {
     container
       .resolve(ContainerRegistrationKeys.LOGGER)

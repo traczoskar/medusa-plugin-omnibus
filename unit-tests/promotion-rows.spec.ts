@@ -90,6 +90,12 @@ describe("promotionDecision", () => {
     ["buyget", promotion({ type: "buyget" })],
     ["shipping", promotion({ application_method: method({ target_type: "shipping_methods" }) })],
     ["cart_rules", promotion({ rules: [{ attribute: "customer.groups.id", operator: "in", values: ["cg_1"] }] })],
+    [
+      "customer_budget",
+      promotion({
+        campaign: { id: "camp_1", starts_at: null, ends_at: null, budget: { type: "use_by_attribute", limit: 1, used: 0 } },
+      }),
+    ],
     ["target_rules", promotion({ application_method: method({ target_rules: [{ attribute: "items.product.id", operator: "gt", values: ["1"] }] }) })],
     ["once", promotion({ application_method: method({ allocation: "once" }) })],
     ["fixed_across", promotion({ application_method: method({ type: "fixed", allocation: "across", currency_code: "eur" }) })],

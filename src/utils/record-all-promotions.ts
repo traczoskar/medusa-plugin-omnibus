@@ -7,8 +7,12 @@ import { recordPromotionHistoryWorkflow } from "../workflows/record-promotion-hi
 import { listCandidatePromotionIds } from "./promotion-catalog"
 import { queryOf } from "./query"
 
-/** Promotions per workflow run: each run reads every product once. */
-const BATCH = 50
+/**
+ * Promotions per workflow run. Each run reads every product once while it
+ * holds the locks of its promotions, so a product event of one of them waits
+ * for it: a small batch keeps that wait short.
+ */
+const BATCH = 20
 
 export type RecordAllPromotionsResult = {
   promotions: number

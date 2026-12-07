@@ -162,9 +162,9 @@ counts, so a sync ends the open promotion rows it touches.
 - A promotion counts when it is `active`, has budget left, and is automatic
   or has a code `promotionCodes` counts. It is left out when its discount of
   one unit depends on the cart or the customer: cart rules, buy-get,
-  shipping, a fixed amount across the cart, `allocation: once`, a target
-  rule the plugin cannot evaluate, or a fixed amount whose tax setting
-  differs from the prices of its currency.
+  shipping, a campaign budget per customer, a fixed amount across the
+  cart, `allocation: once`, a target rule the plugin cannot evaluate, or a
+  fixed amount whose tax setting differs from the prices of its currency.
 - A row runs from the campaign's `starts_at` (or the sync time) to its
   `ends_at`, and never starts before the sync that records it.
 - The effective price is the catalog price (see above) with the promotions
@@ -187,7 +187,7 @@ counts, so a sync ends the open promotion rows it touches.
 | P8 | A promotion set to `inactive` *(integration)* | its open rows end; the catalog price applies again |
 | P9 | A fixed amount in USD | the EUR price is unchanged |
 | P10 | A promotion for a customer group *(integration)* | left out, with reason `cart_rules` |
-| P11 | An order that uses up a campaign budget *(integration)* | on `order.placed`, the promotion's rows end |
+| P11 | An order that uses up the campaign budget of two promotions *(integration)* | on `order.placed`, the rows of both promotions end |
 | P12 | Option `promotions` turned off *(integration)* | the full sync ends every open row; turned on again, it opens them again |
 
 ## Invariants

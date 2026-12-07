@@ -5,7 +5,7 @@ import { insightFromTimeline, type VariantPriceInsight } from "../../../lib/insi
 import { readVariants, type ReadSettings } from "../../../lib/read"
 import { OMNIBUS_MODULE } from "../../../modules/omnibus"
 import type OmnibusModuleService from "../../../modules/omnibus/service"
-import { loadVariantProductIds } from "../../../utils/promotion-catalog"
+import { loadVariantProductIds } from "../../../utils/variants"
 import { promotionLoader } from "../../../utils/promotion-loader"
 import { queryOf } from "../../../utils/query"
 

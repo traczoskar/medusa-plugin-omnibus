@@ -3,7 +3,7 @@ import type { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/frame
 import type { VariantPriceInsight } from "../../../../lib/insight"
 import { OMNIBUS_MODULE } from "../../../../modules/omnibus"
 import type OmnibusModuleService from "../../../../modules/omnibus/service"
-import { loadProductVariantIds } from "../../../../utils/promotion-catalog"
+import { loadProductVariantIds } from "../../../../utils/variants"
 import { queryOf, type Query } from "../../../../utils/query"
 import { assertAdminViews, loadInsights, readSettings } from "../insights"
 import type { AdminOmnibusReportIssue, AdminOmnibusReportResponse } from "../types"

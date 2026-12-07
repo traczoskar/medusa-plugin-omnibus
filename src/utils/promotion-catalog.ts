@@ -1,8 +1,7 @@
 import { toAmount } from "../lib/money"
-import { toCount, toDate } from "../lib/parse"
+import { asRecord, readString, toCount, toDate } from "../lib/parse"
 import type { CatalogPromotion, PromotionProduct, PromotionRule } from "../lib/promotions"
-import { asRecord, chunks, readString } from "../workflows/steps/catalog"
-import type { Query } from "./query"
+import { chunks, type Query } from "./query"
 
 /**
  * Reads promotions, products and price preferences through Query and
@@ -160,16 +159,17 @@ export async function loadPromotions(
 }
 
 /**
- * Ids of the promotions that may lower a public price: automatic ones, and
- * those with a code `promotionCodes` counts (every code for `"targeted"`).
+ * Ids of the active promotions that may lower a public price: automatic
+ * ones, and those with a code `promotionCodes` counts (every code for
+ * `"targeted"`).
  */
 export async function listCandidatePromotionIds(
   query: Query,
   promotionCodes: readonly string[] | "targeted"
 ): Promise<string[]> {
-  const filters: Array<Record<string, unknown>> = [{ is_automatic: true }]
-  if (promotionCodes === "targeted") filters.push({ is_automatic: false })
-  else if (promotionCodes.length > 0) filters.push({ code: [...promotionCodes] })
+  const filters: Array<Record<string, unknown>> = [{ status: "active", is_automatic: true }]
+  if (promotionCodes === "targeted") filters.push({ status: "active", is_automatic: false })
+  else if (promotionCodes.length > 0) filters.push({ status: "active", code: [...promotionCodes] })
   const ids = new Set<string>()
   for (const filter of filters) {
     for (let skip = 0; ; skip += PAGE) {
@@ -265,46 +265,4 @@ export async function loadTaxInclusiveCurrencies(query: Query): Promise<Map<stri
     if (code) byCurrency.set(code.toLowerCase(), record?.is_tax_inclusive === true)
   }
   return byCurrency
-}
-
-/** The product id of each variant that exists. */
-export async function loadVariantProductIds(
-  query: Query,
-  variantIds: readonly string[]
-): Promise<Map<string, string>> {
-  const products = new Map<string, string>()
-  for (const ids of chunks(variantIds)) {
-    const { data } = await query.graph({
-      entity: "product_variant",
-      fields: ["id", "product_id"],
-      filters: { id: ids },
-    })
-    for (const entry of data) {
-      const record = asRecord(entry)
-      const id = readString(record, "id")
-      const productId = readString(record, "product_id")
-      if (id && productId) products.set(id, productId)
-    }
-  }
-  return products
-}
-
-/** Ids of the variants of these products, sorted. */
-export async function loadProductVariantIds(
-  query: Query,
-  productIds: readonly string[]
-): Promise<string[]> {
-  const ids: string[] = []
-  for (const chunk of chunks(productIds)) {
-    const { data } = await query.graph({
-      entity: "product_variant",
-      fields: ["id"],
-      filters: { product_id: chunk },
-    })
-    for (const entry of data) {
-      const id = readString(asRecord(entry), "id")
-      if (id) ids.push(id)
-    }
-  }
-  return ids.sort()
 }

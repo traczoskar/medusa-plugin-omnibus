@@ -42,11 +42,20 @@ const NOTHING: HistorySyncResult = { dropped: 0, ended: 0, extended: 0, created:
 
 type Context = { omnibus: OmnibusModuleService; query: Query }
 
-/** Promotions of the input that sync as a whole: those named, and those of the campaigns. */
-async function wholePromotionIds(input: RecordPromotionHistoryInput, { omnibus, query }: Context) {
+/**
+ * Promotions of the input that sync as a whole: those named, and those of
+ * the campaigns, from the catalog with `settings` and from the rows.
+ */
+async function wholePromotionIds(
+  input: RecordPromotionHistoryInput,
+  settings: PromotionSettings | null,
+  { omnibus, query }: Context
+) {
   const ids = new Set(input.promotion_ids ?? [])
   if (input.campaign_ids?.length) {
-    for (const id of await listCampaignPromotionIds(query, input.campaign_ids)) ids.add(id)
+    if (settings) {
+      for (const id of await listCampaignPromotionIds(query, input.campaign_ids)) ids.add(id)
+    }
     for (const id of await omnibus.listPromotionIdsOfCampaigns(input.campaign_ids)) ids.add(id)
   }
   return ids
@@ -61,11 +70,12 @@ async function wholePromotionIds(input: RecordPromotionHistoryInput, { omnibus, 
 async function productPromotionIds(
   productIds: readonly string[],
   settings: PromotionSettings | null,
-  { omnibus, query }: Context,
-  candidates: readonly string[]
+  { omnibus, query }: Context
 ): Promise<Set<string>> {
   const ids = new Set(await omnibus.listOpenPromotionIds([...productIds]))
-  if (!settings || candidates.length === 0) return ids
+  if (!settings) return ids
+  const candidates = await listCandidatePromotionIds(query, settings.promotionCodes)
+  if (candidates.length === 0) return ids
   const [promotions, products] = await Promise.all([
     loadPromotions(query, candidates),
     loadPromotionProducts(query, productIds),
@@ -128,15 +138,10 @@ export const recordPromotionHistoryStep = createStep(
       ? promotionSettings(options.promotionCodes, await loadTaxInclusiveCurrencies(context.query))
       : null
 
-    const whole = await wholePromotionIds(input, context)
+    const whole = await wholePromotionIds(input, settings, context)
     const productIds = [...new Set(input.product_ids ?? [])].sort()
     const forProducts = productIds.length
-      ? await productPromotionIds(
-          productIds,
-          settings,
-          context,
-          settings ? await listCandidatePromotionIds(context.query, options.promotionCodes) : []
-        )
+      ? await productPromotionIds(productIds, settings, context)
       : new Set<string>()
     const scopes: PromotionScope[] = [
       ...[...whole].sort().map((id) => ({ promotion_id: id, product_ids: null })),

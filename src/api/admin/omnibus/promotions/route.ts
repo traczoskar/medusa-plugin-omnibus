@@ -55,9 +55,7 @@ export async function GET(
   ])
   const settings = promotionSettings(options.promotionCodes, taxInclusive)
   const recorded = new Set(open)
-  const active = [...(await loadPromotions(query, ids)).values()].filter(
-    (promotion) => promotion.status === "active"
-  )
+  const active = [...(await loadPromotions(query, ids)).values()]
   active.sort(
     (left, right) =>
       (left.code ?? "").localeCompare(right.code ?? "") || left.id.localeCompare(right.id)
