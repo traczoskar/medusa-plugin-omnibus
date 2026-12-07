@@ -1,14 +1,14 @@
 import type { SVGProps } from "react"
 
-/** Violet of the tag and of the lowest point. */
+/** Violet of the lowest point. */
 const ACCENT = "#9d6bff"
 
 type OmnibusIconProps = SVGProps<SVGSVGElement> & { color?: string }
 
 /**
- * Sidebar icon: a violet price tag whose price line drops to its lowest
- * point, the reference price, marked in violet. The price line follows the
- * text color like Medusa's own icons.
+ * Sidebar icon: a calendar, for the window of days, with a price line that
+ * drops to its lowest point, the reference price, in violet. The rest
+ * follows the text color like Medusa's own icons.
  */
 export const OmnibusIcon = ({ color = "currentColor", ...props }: OmnibusIconProps) => (
   <svg
@@ -23,9 +23,10 @@ export const OmnibusIcon = ({ color = "currentColor", ...props }: OmnibusIconPro
     aria-hidden="true"
     {...props}
   >
-    <path d="M2 7.5 7.5 2H13v5.5L7.5 13z" stroke={ACCENT} />
-    <circle cx={10.3} cy={4.7} r={0.9} stroke={ACCENT} />
-    <path d="M4.4 7.3h1.9l1.5 1.7" />
-    <circle cx={8.55} cy={9.75} r={1.3} fill={ACCENT} stroke="none" />
+    <rect x={1.75} y={2.75} width={11.5} height={10.5} rx={2} />
+    <path d="M5 1.5v2.5M10 1.5v2.5" />
+    <path d="M4.2 7.2l2.3 2.6 1.6-1.2" />
+    <path d="M8.1 8.6l1.4 1" stroke={ACCENT} />
+    <circle cx={10.4} cy={10} r={1.25} fill={ACCENT} stroke="none" />
   </svg>
 )
