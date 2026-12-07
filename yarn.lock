@@ -11545,6 +11545,7 @@ __metadata:
     "@types/node": "npm:^22.0.0"
     "@types/react": "npm:^19"
     "@types/react-dom": "npm:^19"
+    cron-parser: "npm:^5.10.2"
     eslint: "npm:^9.0.0"
     fast-check: "npm:^4.11.0"
     jest: "npm:^30.5.2"

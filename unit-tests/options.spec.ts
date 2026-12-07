@@ -85,7 +85,7 @@ describe("resolveOptions", () => {
     expect(resolveOptions({ timeZone: "UTC", reconcileSchedule: "0 30 2 * * MON-FRI" }).reconcileSchedule).toBe(
       "0 30 2 * * MON-FRI"
     )
-    for (const schedule of ["", "* * * *", "0 0 0 0 0 0 0", "30 2 * * * ;", 230]) {
+    for (const schedule of ["", "* * * *", "0 0 0 0 0 0 0", "30 2 * * * ;", "99 25 * * *", "a b c d e", 230]) {
       expect(() => resolveOptions({ timeZone: "UTC", reconcileSchedule: schedule })).toThrow(/reconcileSchedule/)
     }
   })

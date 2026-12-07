@@ -415,8 +415,10 @@ export function productSelection(
   settings: PromotionSettings
 ): ProductSelection | null {
   if (!promotionDecision(promotion, settings).recorded) return null
+  // Medusa compares a missing collection or type as "null", which a query
+  // filter cannot select, so such a rule does not narrow.
   const rules = (promotion.application_method?.target_rules ?? []).filter(
-    (rule) => isSupportedTargetRule(rule) && rule.operator !== "ne"
+    (rule) => isSupportedTargetRule(rule) && rule.operator !== "ne" && !rule.values.includes("null")
   )
   for (const attribute of Object.keys(TARGET_RULE_ATTRIBUTES) as TargetRuleAttribute[]) {
     const rule = rules.find((item) => item.attribute === attribute)

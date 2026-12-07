@@ -23,7 +23,9 @@ version may change the public API.
   the Omnibus page with the reason each promotion is left out, and a
   warning when promotions would count but the option is off.
 - Option `reconcileSchedule`: a cron expression for the daily full sync,
-  `"30 2 * * *"` by default.
+  `"30 2 * * *"` by default, checked with `cron-parser` like Medusa's
+  scheduler does. `cron-parser` is the plugin's first runtime dependency,
+  in the same major version Medusa uses.
 - A subscriber to `order.placed` that ends the rows of promotions whose
   limit or campaign budget the order used up.
 - Workflow `recordPromotionHistoryWorkflow`, module methods

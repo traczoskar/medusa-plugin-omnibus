@@ -306,13 +306,20 @@ describe("productSelection", () => {
     expect(productSelection(promotionWith([], { type: "buyget" }), settings)).toBeNull()
   })
 
+  it("does not narrow by a rule on a missing collection or type", () => {
+    expect(
+      productSelection(promotionWith([rule("items.product.collection_id", "in", ["pcol_1", "null"])]), settings)
+    ).toBe("all")
+  })
+
   it("N10: never leaves out a product the rules match", () => {
     const ids = fc.constantFrom("a", "b", "c")
+    const ruleValues = fc.constantFrom("a", "b", "c", "null")
     const attribute = fc.constantFrom(...(Object.keys(TARGET_RULE_ATTRIBUTES) as TargetRuleAttribute[]))
     const targetRule = fc.record({
       attribute,
       operator: fc.constantFrom("eq", "in", "ne"),
-      values: fc.uniqueArray(ids, { minLength: 1, maxLength: 3 }),
+      values: fc.uniqueArray(ruleValues, { minLength: 1, maxLength: 3 }),
     })
     const arbitraryProduct = fc.record({
       id: ids,
@@ -327,7 +334,10 @@ describe("productSelection", () => {
         const selection = productSelection(promotionWith(rules), settings)
         if (!matchesTargetRules(item, rules) || selection === "all") return
         expect(selection).not.toBeNull()
-        expect(matchesTargetRules(item, [rule(selection!.attribute, "in", [...selection!.values])])).toBe(true)
+        // Like the query filter: a product value in the values, never a missing one.
+        const field = TARGET_RULE_ATTRIBUTES[selection!.attribute]
+        const values: readonly (string | null)[] = [item[field]].flat()
+        expect(values.some((value) => value !== null && selection!.values.includes(value))).toBe(true)
       })
     )
   })

@@ -1,3 +1,5 @@
+import { CronExpressionParser } from "cron-parser"
+
 import { assertTimeZone } from "./calendar"
 import { DEFAULT_WINDOW_DAYS, MIN_WINDOW_DAYS, PRICE_LIST_TYPES, type PriceListType } from "./types"
 
@@ -177,16 +179,24 @@ function readFlag(
 
 export const DEFAULT_RECONCILE_SCHEDULE = "30 2 * * *"
 
-const CRON_FIELD = /^[0-9A-Za-z*,/?#LW-]+$/
-
+/** A cron expression with 5 or 6 fields that Medusa's scheduler (cron-parser) accepts. */
 function readSchedule(value: unknown, problems: string[]): string {
   if (value === undefined) return DEFAULT_RECONCILE_SCHEDULE
   const fields = typeof value === "string" ? value.trim().split(/\s+/) : []
-  if ((fields.length !== 5 && fields.length !== 6) || !fields.every((field) => CRON_FIELD.test(field))) {
+  const schedule = fields.join(" ")
+  let valid = fields.length === 5 || fields.length === 6
+  if (valid) {
+    try {
+      CronExpressionParser.parse(schedule)
+    } catch {
+      valid = false
+    }
+  }
+  if (!valid) {
     problems.push('reconcileSchedule must be a cron expression, for example "30 2 * * *"')
     return DEFAULT_RECONCILE_SCHEDULE
   }
-  return fields.join(" ")
+  return schedule
 }
 
 /** Applies defaults and reports every invalid option at once. */
