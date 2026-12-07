@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/). Until 1.0.0, a minor
 version may change the public API.
 
+## [0.1.2] - 2026-12-07
+
+### Changed
+
+- README: a banner, a short introduction and an "At a glance" summary.
+  No code changes.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added
@@ -43,5 +50,6 @@ First release.
   `maxConcurrentSyncs` and `reconcile`.
 - TypeScript declarations.
 
+[0.1.2]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/traczoskar/medusa-plugin-omnibus/releases/tag/v0.1.0
