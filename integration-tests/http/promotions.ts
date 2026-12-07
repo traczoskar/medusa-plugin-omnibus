@@ -6,8 +6,10 @@ import type {
   IPromotionModuleService,
   MedusaContainer,
 } from "@medusajs/framework/types"
-import { Modules, OrderWorkflowEvents } from "@medusajs/framework/utils"
+import { ContainerRegistrationKeys, Modules, OrderWorkflowEvents } from "@medusajs/framework/utils"
 
+import { config as reconcileJobConfig } from "../../src/jobs/medusa-plugin-omnibus-reconcile"
+import { loadSelectedProducts } from "../../src/utils/promotion-catalog"
 import { recordAll } from "../../src/utils/record-all"
 import { recordAllPromotions } from "../../src/utils/record-all-promotions"
 import { daysAgo, isOpen, omnibus, responseOf, seedHistory, type Shop, waitFor } from "./fixtures"
@@ -191,6 +193,50 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
     await waitFor(() => promotionRows(productId), (found) => found.every((row) => row.valid_to !== null))
     const after = await storePrices(`variant_ids=${variantId}&currency_code=eur`)
     expect(after.data.prices[variantId]).toMatchObject({ current_amount: 100, promotions: [] })
+  })
+
+  it("a new category promotion records only the products of its categories and collections", async () => {
+    const inCategory = await createProduct()
+    const inCollection = await createProduct()
+    const outside = await createProduct()
+    const headers = await adminHeaders()
+    const category = await api.post("/admin/product-categories", { name: "Bowls", is_active: true }, { headers })
+    const categoryId = category.data.product_category.id as string
+    await api.post(`/admin/product-categories/${categoryId}/products`, { add: [inCategory.productId] }, { headers })
+    const collection = await api.post("/admin/collections", { title: "Winter" }, { headers })
+    const collectionId = collection.data.collection.id as string
+    await api.post(`/admin/collections/${collectionId}/products`, { add: [inCollection.productId] }, { headers })
+    await settle()
+
+    const byCategory = await createPromotion(headers, {
+      code: "BOWLS10",
+      value: 10,
+      target_rules: [{ attribute: "items.product.categories.id", operator: "in", values: [categoryId] }],
+    })
+    const byCollection = await createPromotion(headers, {
+      code: "WINTER10",
+      value: 10,
+      target_rules: [{ attribute: "items.product.collection_id", operator: "eq", values: [collectionId] }],
+    })
+    await waitFor(() => promotionRows(inCategory.productId), (found) => found.length === 1)
+    await waitFor(() => promotionRows(inCollection.productId), (found) => found.length === 1)
+    expect((await promotionRows(inCategory.productId))[0]!.promotion_id).toBe(byCategory)
+    expect((await promotionRows(inCollection.productId))[0]!.promotion_id).toBe(byCollection)
+    expect(await promotionRows(outside.productId)).toEqual([])
+
+    // The sync reads only the selected products.
+    const query = container.resolve(ContainerRegistrationKeys.QUERY)
+    const selected = await loadSelectedProducts(query, [
+      { attribute: "items.product.categories.id", values: [categoryId] },
+      { attribute: "items.product.collection_id", values: [collectionId] },
+    ])
+    expect(selected.map((product) => product.id).sort()).toEqual(
+      [inCategory.productId, inCollection.productId].sort()
+    )
+  })
+
+  it("schedules the full sync from option reconcileSchedule", () => {
+    expect(reconcileJobConfig.schedule).toBe("15 3 * * *")
   })
 
   it("records public codes only and lists every verdict for the admin", async () => {

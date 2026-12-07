@@ -38,6 +38,7 @@ module.exports = defineConfig({
         currencies: ["eur"],
         timeZone: "Europe/Warsaw",
         maxConcurrentSyncs: 2,
+        reconcileSchedule: "15 3 * * *",
         promotions: true,
         promotionCodes: ["PUBLIC10"],
       },

@@ -1,6 +1,12 @@
 import { toAmount } from "../lib/money"
 import { asRecord, readString, toCount, toDate } from "../lib/parse"
-import type { CatalogPromotion, PromotionProduct, PromotionRule } from "../lib/promotions"
+import type {
+  CatalogPromotion,
+  ProductSelection,
+  PromotionProduct,
+  PromotionRule,
+  TargetRuleAttribute,
+} from "../lib/promotions"
 import { chunks, type Query } from "./query"
 
 /**
@@ -229,22 +235,57 @@ export async function loadPromotionProducts(
   return products
 }
 
-/** Every product, page by page, for promotions that may target any of them. */
-export async function loadAllPromotionProducts(query: Query): Promise<PromotionProduct[]> {
-  const products: PromotionProduct[] = []
+/** Query filters on products for each target rule attribute. */
+const PRODUCT_FILTERS: Record<TargetRuleAttribute, (ids: string[]) => Record<string, unknown>> = {
+  "items.product.id": (ids) => ({ id: ids }),
+  "items.product.categories.id": (ids) => ({ categories: { id: ids } }),
+  "items.product.collection_id": (ids) => ({ collection_id: ids }),
+  "items.product.type_id": (ids) => ({ type_id: ids }),
+  "items.product.tags.id": (ids) => ({ tags: { id: ids } }),
+}
+
+/** The products that pass `filters`, page by page, into `into` by id. */
+async function loadProductPages(
+  query: Query,
+  filters: Record<string, unknown>,
+  into: Map<string, PromotionProduct>
+): Promise<void> {
   for (let skip = 0; ; skip += PAGE) {
     const { data } = await query.graph({
       entity: "product",
       fields: PRODUCT_FIELDS,
+      filters,
       pagination: { skip, take: PAGE, order: { id: "ASC" } },
     })
     for (const entry of data) {
       const product = toPromotionProduct(entry)
-      if (product) products.push(product)
+      if (product) into.set(product.id, product)
     }
     if (data.length < PAGE) break
   }
-  return products
+}
+
+/**
+ * The products the selections of whole promotions may apply to (see
+ * `productSelection`): every product when one of them selects all, else
+ * only those of its products, categories, collections, types or tags.
+ */
+export async function loadSelectedProducts(
+  query: Query,
+  selections: readonly ProductSelection[]
+): Promise<PromotionProduct[]> {
+  const products = new Map<string, PromotionProduct>()
+  if (selections.includes("all")) {
+    await loadProductPages(query, {}, products)
+  } else {
+    for (const selection of selections) {
+      if (selection === "all") continue
+      for (const ids of chunks(selection.values)) {
+        await loadProductPages(query, PRODUCT_FILTERS[selection.attribute](ids), products)
+      }
+    }
+  }
+  return [...products.values()]
 }
 
 /**

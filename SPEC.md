@@ -210,3 +210,6 @@ Checked with property-based tests (fast-check):
   own.
 - **N9**: with promotions, reading the recent history first gives the same
   result as reading the whole history.
+- **N10**: the product selection of a promotion contains every product its
+  target rules match, so a sync that reads only the selection records the
+  same rows.

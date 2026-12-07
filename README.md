@@ -162,6 +162,7 @@ days, references are labelled `partial_window`.
 | `priceListTypes` | `("sale" \| "override")[]` | both | Price list types that count as public prices. |
 | `maxConcurrentSyncs` | `number` | no limit | Syncs that may wait for or hold locks at once in one process. Set it to `2` with the Postgres locking provider. |
 | `reconcile` | `boolean` | `true` | Run the daily [full sync](#repairing-the-history). |
+| `reconcileSchedule` | `string` | `"30 2 * * *"` | When the full sync runs: a cron expression in the server's time zone. |
 | `admin` | `boolean` | `true` | Show the plugin's views in the admin. See [Admin](#admin). |
 | `promotions` | `boolean` | `false` | Record promotions of the Promotions module. See [Promotions](#promotions). |
 | `promotionCodes` | `string[] \| "targeted"` | `[]` | Codes whose promotions count as public. `"targeted"` counts every code promotion that targets products. |
@@ -501,16 +502,21 @@ were deleted without an event. A price that did not change is not recorded
 twice, so it is safe to run at any time. It runs:
 
 - once, on the first `npx medusa db:migrate` after installation;
-- every day at 02:30 in the server's time zone, unless `reconcile` is
-  `false`. Like every Medusa scheduled job, it runs in a worker or shared
+- every day at 02:30 in the server's time zone, or on the cron expression
+  of `reconcileSchedule` (for example `"0 4 * * *"`, or `"0 */6 * * *"` for
+  every 6 hours), unless `reconcile` is `false`. Medusa Cloud servers run
+  in UTC. Like every Medusa scheduled job, it runs in a worker or shared
   instance;
 - when an admin calls `POST /admin/omnibus/reconcile`. The route starts the
   sync of prices and then of promotions in the background and answers
   `202` with `{ "status": "started" }`, or `{ "status": "already_running" }`
   when one already runs in that process.
 
-Variants sync in batches of 200 and price lists one at a time. A batch
-that fails is logged and the rest go on. If the ids cannot be read at all
+Variants sync in batches of 200, price lists one at a time and promotions
+in batches of 20. A promotion reads only the products its target rules
+can select: those of its products, categories, collections, types or tags,
+and every product only when it targets the whole catalog. A batch that
+fails is logged and the rest go on. If the ids cannot be read at all
 (the database is down), the sync stops and logs the error. In the
 migration script that error fails `db:migrate`, and the script runs again
 on the next `db:migrate`.

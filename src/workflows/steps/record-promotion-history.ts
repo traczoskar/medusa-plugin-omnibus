@@ -5,6 +5,7 @@ import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk"
 import { promotionLockKeys, type PromotionScope } from "../../lib/promotion-scopes"
 import {
   desiredPromotionRows,
+  productSelection,
   promotionSettings,
   type DesiredPromotionRow,
   type PromotionProduct,
@@ -16,9 +17,9 @@ import type { HistorySyncResult } from "../../modules/omnibus/service"
 import {
   listCampaignPromotionIds,
   listCandidatePromotionIds,
-  loadAllPromotionProducts,
   loadPromotionProducts,
   loadPromotions,
+  loadSelectedProducts,
   loadTaxInclusiveCurrencies,
 } from "../../utils/promotion-catalog"
 import { queryOf, type Query } from "../../utils/query"
@@ -88,7 +89,8 @@ async function productPromotionIds(
 
 /**
  * The rows the scopes should have. Reads the promotions and products under
- * the locks; all products only when a whole promotion syncs.
+ * the locks. A whole promotion reads only the products its target rules
+ * may select (see `productSelection`).
  */
 async function desiredRowsOf(
   scopes: readonly PromotionScope[],
@@ -96,20 +98,24 @@ async function desiredRowsOf(
   settings: PromotionSettings,
   query: Query
 ): Promise<DesiredPromotionRow[]> {
-  const hasWhole = scopes.some((scope) => scope.product_ids === null)
   const hasSome = scopes.some((scope) => scope.product_ids !== null)
-  const [promotions, someProducts, allProducts] = await Promise.all([
+  const [promotions, someProducts] = await Promise.all([
     loadPromotions(
       query,
       scopes.map((scope) => scope.promotion_id)
     ),
     hasSome ? loadPromotionProducts(query, productIds) : ([] as PromotionProduct[]),
-    hasWhole ? loadAllPromotionProducts(query) : ([] as PromotionProduct[]),
   ])
+  const selections = scopes.flatMap((scope) => {
+    const promotion = scope.product_ids === null ? promotions.get(scope.promotion_id) : undefined
+    const selection = promotion ? productSelection(promotion, settings) : null
+    return selection ? [selection] : []
+  })
+  const wholeProducts = await loadSelectedProducts(query, selections)
   return scopes.flatMap((scope) =>
     desiredPromotionRows({
       promotion: promotions.get(scope.promotion_id) ?? null,
-      products: scope.product_ids === null ? allProducts : someProducts,
+      products: scope.product_ids === null ? wholeProducts : someProducts,
       settings,
     })
   )

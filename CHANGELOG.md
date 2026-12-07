@@ -22,6 +22,8 @@ version may change the public API.
 - Admin route `GET /admin/omnibus/promotions` and a Promotions section on
   the Omnibus page with the reason each promotion is left out, and a
   warning when promotions would count but the option is off.
+- Option `reconcileSchedule`: a cron expression for the daily full sync,
+  `"30 2 * * *"` by default.
 - A subscriber to `order.placed` that ends the rows of promotions whose
   limit or campaign budget the order used up.
 - Workflow `recordPromotionHistoryWorkflow`, module methods

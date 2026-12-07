@@ -27,6 +27,12 @@ export type OmnibusPluginOptions = {
    */
   reconcile?: boolean
   /**
+   * When the daily job runs: a cron expression with 5 fields (or 6 with
+   * seconds), in the server's time zone. Default: `"30 2 * * *"`, every day
+   * at 02:30.
+   */
+  reconcileSchedule?: string
+  /**
    * Show the plugin's views in the admin: the price section on the product
    * page and the Omnibus report. With `false` the section is hidden, the
    * report page says it is turned off, and their admin routes answer 404.
@@ -55,6 +61,7 @@ export type ResolvedOmnibusOptions = {
   priceListTypes: PriceListType[]
   maxConcurrentSyncs: number | null
   reconcile: boolean
+  reconcileSchedule: string
   admin: boolean
   promotions: boolean
   promotionCodes: string[] | "targeted"
@@ -168,6 +175,20 @@ function readFlag(
   return value
 }
 
+export const DEFAULT_RECONCILE_SCHEDULE = "30 2 * * *"
+
+const CRON_FIELD = /^[0-9A-Za-z*,/?#LW-]+$/
+
+function readSchedule(value: unknown, problems: string[]): string {
+  if (value === undefined) return DEFAULT_RECONCILE_SCHEDULE
+  const fields = typeof value === "string" ? value.trim().split(/\s+/) : []
+  if ((fields.length !== 5 && fields.length !== 6) || !fields.every((field) => CRON_FIELD.test(field))) {
+    problems.push('reconcileSchedule must be a cron expression, for example "30 2 * * *"')
+    return DEFAULT_RECONCILE_SCHEDULE
+  }
+  return fields.join(" ")
+}
+
 /** Applies defaults and reports every invalid option at once. */
 export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
   if (input === null || typeof input !== "object") {
@@ -184,6 +205,7 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
     maxConcurrentSyncs: readMaxConcurrentSyncs(raw.maxConcurrentSyncs, problems),
     reconcile: readFlag("reconcile", raw.reconcile, problems),
+    reconcileSchedule: readSchedule(raw.reconcileSchedule, problems),
     admin: readFlag("admin", raw.admin, problems),
     promotions: readFlag("promotions", raw.promotions, problems, false),
     promotionCodes: readPromotionCodes(raw.promotionCodes, problems),

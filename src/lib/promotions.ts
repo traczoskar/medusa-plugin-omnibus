@@ -401,6 +401,30 @@ export function desiredPromotionRows(args: {
     }))
 }
 
+/**
+ * The products a promotion may apply to, as one target rule that every
+ * product it matches passes: an `eq` or `in` rule, by the order of
+ * `TARGET_RULE_ATTRIBUTES`. `"all"` when it has no such rule, null when it
+ * is not recorded. A superset: `desiredPromotionRows` still checks every
+ * rule, so it only saves reading products that cannot match.
+ */
+export type ProductSelection = { attribute: TargetRuleAttribute; values: readonly string[] } | "all"
+
+export function productSelection(
+  promotion: CatalogPromotion,
+  settings: PromotionSettings
+): ProductSelection | null {
+  if (!promotionDecision(promotion, settings).recorded) return null
+  const rules = (promotion.application_method?.target_rules ?? []).filter(
+    (rule) => isSupportedTargetRule(rule) && rule.operator !== "ne"
+  )
+  for (const attribute of Object.keys(TARGET_RULE_ATTRIBUTES) as TargetRuleAttribute[]) {
+    const rule = rules.find((item) => item.attribute === attribute)
+    if (rule) return { attribute, values: rule.values }
+  }
+  return "all"
+}
+
 /** Whether a stored row already holds the discount and campaign a desired row wants. */
 export function samePromotionDiscount(
   row: Pick<StoredPromotionRow, "campaign_id" | "currency_code" | "type" | "value">,

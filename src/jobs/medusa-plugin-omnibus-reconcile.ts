@@ -1,7 +1,9 @@
 import type { MedusaContainer } from "@medusajs/framework/types"
 
+import { DEFAULT_RECONCILE_SCHEDULE, resolveOptions } from "../lib/options"
 import { OMNIBUS_MODULE } from "../modules/omnibus"
 import type OmnibusModuleService from "../modules/omnibus/service"
+import { configuredPluginOptions } from "../utils/plugin-options"
 import { recordAll } from "../utils/record-all"
 
 /**
@@ -17,8 +19,23 @@ export default async function omnibusReconcileJob(container: MedusaContainer) {
   await recordAll(container).done
 }
 
+/** Option `reconcileSchedule`. Invalid options stop the app earlier, in the module. */
+function reconcileSchedule(): string {
+  try {
+    return resolveOptions(configuredPluginOptions()).reconcileSchedule
+  } catch {
+    return DEFAULT_RECONCILE_SCHEDULE
+  }
+}
+
 export const config = {
   name: "medusa-plugin-omnibus-reconcile",
-  // Every day at 02:30, in the server's time zone.
-  schedule: "30 2 * * *",
+  /**
+   * Option `reconcileSchedule`, every day at 02:30 by default, in the
+   * server's time zone. A getter, so it is read when Medusa registers the
+   * job, after it loaded `medusa-config`.
+   */
+  get schedule(): string {
+    return reconcileSchedule()
+  },
 }

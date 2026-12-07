@@ -1,8 +1,15 @@
+import fc from "fast-check"
+
 import {
   applyPromotions,
   isSupportedTargetRule,
   matchesTargetRules,
+  productSelection,
+  TARGET_RULE_ATTRIBUTES,
+  type CatalogPromotion,
   type PromotionProduct,
+  type PromotionRule,
+  type TargetRuleAttribute,
 } from "../src/lib/promotions"
 import { omnibusFromTimeline } from "../src/lib/read"
 import { effectiveTimeline, type PromotionPoint } from "../src/lib/timeline"
@@ -245,5 +252,83 @@ describe("insight with promotions", () => {
       issue: null,
       discount_percent: 10,
     })
+  })
+})
+
+describe("productSelection", () => {
+  const settings = { promotionCodes: [] as string[], taxInclusive: () => false }
+  const promotionWith = (target_rules: PromotionRule[], overrides: Partial<CatalogPromotion> = {}) => ({
+    id: "promo_1",
+    code: "AUTO",
+    is_automatic: true,
+    is_tax_inclusive: false,
+    type: "standard",
+    status: "active",
+    limit: null,
+    used: null,
+    rules: [],
+    campaign: null,
+    application_method: {
+      type: "percentage",
+      target_type: "items",
+      allocation: "each",
+      value: 10,
+      currency_code: null,
+      target_rules,
+    },
+    ...overrides,
+  })
+
+  it("selects every product without an eq or in rule", () => {
+    expect(productSelection(promotionWith([]), settings)).toBe("all")
+    expect(productSelection(promotionWith([rule("items.product.tags.id", "ne", ["ptag_1"])]), settings)).toBe(
+      "all"
+    )
+  })
+
+  it("narrows by one eq or in rule, products first", () => {
+    expect(
+      productSelection(
+        promotionWith([
+          rule("items.product.categories.id", "in", ["pcat_a"]),
+          rule("items.product.id", "eq", ["prod_1"]),
+        ]),
+        settings
+      )
+    ).toEqual({ attribute: "items.product.id", values: ["prod_1"] })
+    expect(
+      productSelection(promotionWith([rule("items.product.tags.id", "eq", ["ptag_1", "ptag_2"])]), settings)
+    ).toEqual({ attribute: "items.product.tags.id", values: ["ptag_1", "ptag_2"] })
+  })
+
+  it("selects nothing for a promotion the history leaves out", () => {
+    expect(productSelection(promotionWith([], { status: "draft" }), settings)).toBeNull()
+    expect(productSelection(promotionWith([], { type: "buyget" }), settings)).toBeNull()
+  })
+
+  it("N10: never leaves out a product the rules match", () => {
+    const ids = fc.constantFrom("a", "b", "c")
+    const attribute = fc.constantFrom(...(Object.keys(TARGET_RULE_ATTRIBUTES) as TargetRuleAttribute[]))
+    const targetRule = fc.record({
+      attribute,
+      operator: fc.constantFrom("eq", "in", "ne"),
+      values: fc.uniqueArray(ids, { minLength: 1, maxLength: 3 }),
+    })
+    const arbitraryProduct = fc.record({
+      id: ids,
+      discountable: fc.constant(true),
+      category_ids: fc.uniqueArray(ids, { maxLength: 3 }),
+      collection_id: fc.option(ids, { nil: null }),
+      type_id: fc.option(ids, { nil: null }),
+      tag_ids: fc.uniqueArray(ids, { maxLength: 3 }),
+    })
+    fc.assert(
+      fc.property(fc.array(targetRule, { maxLength: 3 }), arbitraryProduct, (rules, item) => {
+        const selection = productSelection(promotionWith(rules), settings)
+        if (!matchesTargetRules(item, rules) || selection === "all") return
+        expect(selection).not.toBeNull()
+        expect(matchesTargetRules(item, [rule(selection!.attribute, "in", [...selection!.values])])).toBe(true)
+      })
+    )
   })
 })
