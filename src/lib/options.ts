@@ -33,6 +33,19 @@ export type OmnibusPluginOptions = {
    * Default: true.
    */
   admin?: boolean
+  /**
+   * Record automatic promotions of the Promotions module that lower the
+   * price of a product for every customer, and include them in the price
+   * history and the current price. Default: false.
+   */
+  promotions?: boolean
+  /**
+   * Promotions applied with a code that also count as public price
+   * reductions, because the code is announced to everyone: a list of codes,
+   * or `"targeted"` for every code promotion that targets products. Only
+   * read when `promotions` is true. Default: none.
+   */
+  promotionCodes?: string[] | "targeted"
 }
 
 export type ResolvedOmnibusOptions = {
@@ -43,6 +56,8 @@ export type ResolvedOmnibusOptions = {
   maxConcurrentSyncs: number | null
   reconcile: boolean
   admin: boolean
+  promotions: boolean
+  promotionCodes: string[] | "targeted"
 }
 
 export class OmnibusOptionsError extends Error {
@@ -129,11 +144,26 @@ function readMaxConcurrentSyncs(value: unknown, problems: string[]): number | nu
   return value
 }
 
-function readFlag(name: string, value: unknown, problems: string[]): boolean {
-  if (value === undefined) return true
+function readPromotionCodes(value: unknown, problems: string[]): string[] | "targeted" {
+  if (value === undefined) return []
+  if (value === "targeted") return value
+  if (!isStringArray(value) || value.some((code) => code.trim().length === 0)) {
+    problems.push('promotionCodes must be an array of promotion codes or "targeted"')
+    return []
+  }
+  return [...new Set(value.map((code) => code.trim()))]
+}
+
+function readFlag(
+  name: string,
+  value: unknown,
+  problems: string[],
+  fallback = true
+): boolean {
+  if (value === undefined) return fallback
   if (typeof value !== "boolean") {
     problems.push(`${name} must be true or false`)
-    return true
+    return fallback
   }
   return value
 }
@@ -155,6 +185,8 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     maxConcurrentSyncs: readMaxConcurrentSyncs(raw.maxConcurrentSyncs, problems),
     reconcile: readFlag("reconcile", raw.reconcile, problems),
     admin: readFlag("admin", raw.admin, problems),
+    promotions: readFlag("promotions", raw.promotions, problems, false),
+    promotionCodes: readPromotionCodes(raw.promotionCodes, problems),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved

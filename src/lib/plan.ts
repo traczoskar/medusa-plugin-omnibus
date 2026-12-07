@@ -1,6 +1,13 @@
 import { covers } from "./interval"
 import { sameMoney } from "./money"
 import {
+  promotionKeyOf,
+  samePromotionDiscount,
+  type DesiredPromotionRow,
+  type PromotionKey,
+  type StoredPromotionRow,
+} from "./promotions"
+import {
   keyOf,
   scopesOwn,
   type DesiredRow,
@@ -8,27 +15,38 @@ import {
   type StoredRow,
 } from "./scopes"
 
-export type NewHistoryRow = Omit<DesiredRow, "valid_from"> & { valid_from: Date }
+/** A desired row with its start resolved to a moment. */
+export type Started<T extends { valid_from: Date | null }> = Omit<T, "valid_from"> & {
+  valid_from: Date
+}
+
+export type NewHistoryRow = Started<DesiredRow>
+
+/** A stored row as the planner sees it: an id and a half-open interval. */
+export type TimedRow = { id: string; valid_from: Date; valid_to: Date | null }
+
+/** A desired row as the planner sees it. `valid_from: null` means from the sync on. */
+export type WantedRow = { valid_from: Date | null; valid_to: Date | null }
 
 /**
  * Changes for one sync. The writer applies `drop` and `end` first, then
  * `extend` and `create`, so a key never holds two open rows on the way.
  */
-export type HistoryChanges = {
+export type HistoryChanges<Created = NewHistoryRow> = {
   /** Rows that never applied (they start at or after the sync). Soft-deleted. */
   drop: string[]
   /** Rows that stop applying at `valid_to`. */
   end: Array<{ id: string; valid_to: Date }>
   /** The row in effect keeps its price and gets a new planned end. */
   extend: Array<{ id: string; valid_to: Date | null }>
-  create: NewHistoryRow[]
+  create: Created[]
 }
 
-export function emptyChanges(): HistoryChanges {
+export function emptyChanges<Created = NewHistoryRow>(): HistoryChanges<Created> {
   return { drop: [], end: [], extend: [], create: [] }
 }
 
-export function isEmptyChanges(changes: HistoryChanges): boolean {
+export function isEmptyChanges(changes: HistoryChanges<unknown>): boolean {
   return (
     changes.drop.length === 0 &&
     changes.end.length === 0 &&
@@ -51,7 +69,7 @@ function samePrice(
 }
 
 /** The desired row from `now` on, or null when it would not apply at all. */
-function fromNow(desired: DesiredRow | null, now: Date): NewHistoryRow | null {
+function fromNow<D extends WantedRow>(desired: D | null, now: Date): Started<D> | null {
   if (!desired) return null
   const requested = desired.valid_from?.getTime() ?? now.getTime()
   const validFrom = new Date(Math.max(requested, now.getTime()))
@@ -79,16 +97,35 @@ export function planKey(args: {
   now: Date
   currencyCode: string
 }): HistoryChanges {
-  const { rows, now, currencyCode } = args
+  const { currencyCode } = args
+  return planRows({
+    rows: args.rows,
+    desired: args.desired,
+    now: args.now,
+    same: (row, target) => samePrice(row, target, currencyCode),
+  })
+}
+
+/**
+ * `planKey` for any kind of row: `same` tells whether a stored row already
+ * holds what the desired row wants, apart from its interval.
+ */
+export function planRows<R extends TimedRow, D extends WantedRow>(args: {
+  rows: readonly R[]
+  desired: D | null
+  now: Date
+  same: (row: R, target: Started<D>) => boolean
+}): HistoryChanges<Started<D>> {
+  const { rows, now, same } = args
   const time = now.getTime()
   const target = fromNow(args.desired, now)
-  const changes = emptyChanges()
+  const changes = emptyChanges<Started<D>>()
 
   let futureKept = false
   for (const row of rows.filter((row) => row.valid_from.getTime() > time)) {
     const isTarget =
       target !== null &&
-      samePrice(row, target, currencyCode) &&
+      same(row, target) &&
       sameInstant(row.valid_from, target.valid_from) &&
       sameInstant(row.valid_to, target.valid_to)
     if (isTarget && !futureKept) {
@@ -103,7 +140,7 @@ export function planKey(args: {
     current &&
     target &&
     target.valid_from.getTime() === time &&
-    samePrice(current, target, currencyCode)
+    same(current, target)
   ) {
     if (!sameInstant(current.valid_to, target.valid_to)) {
       changes.extend.push({ id: current.id, valid_to: target.valid_to })
@@ -153,6 +190,62 @@ export function planScopes(args: {
     const desired = desiredByKey.get(key) ?? null
     const currencyCode = desired?.currency_code ?? rows[0]?.currency_code ?? ""
     const planned = planKey({ rows, desired, now: args.now, currencyCode })
+    changes.drop.push(...planned.drop)
+    changes.end.push(...planned.end)
+    changes.extend.push(...planned.extend)
+    changes.create.push(...planned.create)
+  }
+  return changes
+}
+
+/**
+ * The promotion rows one sync owns: every row of a promotion, or only the
+ * rows of `product_ids`.
+ */
+export type PromotionScope = { promotion_id: string; product_ids: string[] | null }
+
+/**
+ * Plans promotion rows like `planScopes` plans prices: each owned key (one
+ * promotion, one product) gets exactly its desired row from `now` on.
+ */
+export function planPromotionScopes(args: {
+  scopes: readonly PromotionScope[]
+  rows: readonly StoredPromotionRow[]
+  desired: readonly DesiredPromotionRow[]
+  now: Date
+}): HistoryChanges<Started<DesiredPromotionRow>> {
+  const owned = new Map<string, Set<string> | null>()
+  for (const scope of args.scopes) {
+    const known = owned.get(scope.promotion_id)
+    if (known === null || scope.product_ids === null) owned.set(scope.promotion_id, null)
+    else owned.set(scope.promotion_id, new Set([...(known ?? []), ...scope.product_ids]))
+  }
+  const owns = (key: PromotionKey) => {
+    if (!owned.has(key.promotion_id)) return false
+    const products = owned.get(key.promotion_id)
+    return products === null || products!.has(key.product_id)
+  }
+
+  const rowsByKey = new Map<string, StoredPromotionRow[]>()
+  for (const row of args.rows) {
+    if (!owns(row)) continue
+    const key = promotionKeyOf(row)
+    rowsByKey.set(key, [...(rowsByKey.get(key) ?? []), row])
+  }
+  const desiredByKey = new Map<string, DesiredPromotionRow>()
+  for (const row of args.desired) {
+    if (owns(row)) desiredByKey.set(promotionKeyOf(row), row)
+  }
+
+  const changes = emptyChanges<Started<DesiredPromotionRow>>()
+  const keys = [...new Set([...rowsByKey.keys(), ...desiredByKey.keys()])].sort()
+  for (const key of keys) {
+    const planned = planRows({
+      rows: rowsByKey.get(key) ?? [],
+      desired: desiredByKey.get(key) ?? null,
+      now: args.now,
+      same: samePromotionDiscount,
+    })
     changes.drop.push(...planned.drop)
     changes.end.push(...planned.end)
     changes.extend.push(...planned.extend)

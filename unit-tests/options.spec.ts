@@ -10,6 +10,8 @@ describe("resolveOptions", () => {
       maxConcurrentSyncs: null,
       reconcile: true,
       admin: true,
+      promotions: false,
+      promotionCodes: [],
     })
   })
 
@@ -28,6 +30,8 @@ describe("resolveOptions", () => {
         maxConcurrentSyncs: 2,
         reconcile: false,
         admin: false,
+        promotions: true,
+        promotionCodes: [" BW20 ", "BW20", "WELCOME"],
       })
     ).toEqual({
       currencies: ["eur", "pln"],
@@ -37,7 +41,12 @@ describe("resolveOptions", () => {
       maxConcurrentSyncs: 2,
       reconcile: false,
       admin: false,
+      promotions: true,
+      promotionCodes: ["BW20", "WELCOME"],
     })
+    expect(
+      resolveOptions({ timeZone: "UTC", promotions: true, promotionCodes: "targeted" }).promotionCodes
+    ).toBe("targeted")
   })
 
   it("ignores keys it does not know", () => {
@@ -55,12 +64,14 @@ describe("resolveOptions", () => {
         maxConcurrentSyncs: 0,
         reconcile: "yes",
         admin: "no",
+        promotions: 1,
+        promotionCodes: ["", 5],
       })
     } catch (caught) {
       error = caught
     }
     expect(error).toBeInstanceOf(OmnibusOptionsError)
-    expect((error as OmnibusOptionsError).problems).toHaveLength(7)
+    expect((error as OmnibusOptionsError).problems).toHaveLength(9)
   })
 
   it("rejects a window shorter than 30 days", () => {

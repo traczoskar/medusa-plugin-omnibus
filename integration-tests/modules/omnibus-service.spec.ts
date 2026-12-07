@@ -85,6 +85,8 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         maxConcurrentSyncs: null,
         reconcile: true,
         admin: true,
+        promotions: false,
+        promotionCodes: [],
       })
     })
 
