@@ -126,6 +126,13 @@ The exact rules, scenarios and invariants are in [SPEC.md](./SPEC.md).
    a while. Batches that fail are logged and recorded by the next
    [full sync](#repairing-the-history).
 
+   In a new project whose own migration scripts create the products (the
+   `create-medusa-app` starter seeds its demo store this way), the
+   plugin's script can run before the seed. Subscribers do not run during
+   `db:migrate`, so those prices are not recorded yet. Call
+   `POST /admin/omnibus/reconcile` once after the seed, or wait for the
+   daily full sync.
+
 The history starts on the day you install the plugin. For the first 30
 days, references are labelled `partial_window`.
 
@@ -425,6 +432,13 @@ market for less than the window.
 The plugin does not know them. History starts on the first
 `npx medusa db:migrate` after installation, and references are
 `partial_window` until it covers a whole window.
+
+**I paused a sale and resumed it. Why is the reference now the sale price?**
+The sale price is a price customers paid within the window, so it counts
+like any other. If you resume the same sale within 30 days, the reference
+equals the sale price, and the price is no longer a reduction against it.
+Keep a sale running instead of pausing it, or wait until the earlier sale
+leaves the window.
 
 **Are customer group, sales channel and quantity prices recorded?**
 No. They are not prices every customer sees, so they do not count.
