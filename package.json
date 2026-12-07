@@ -1,6 +1,6 @@
 {
   "name": "medusa-plugin-omnibus",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "EU Omnibus Directive price history for Medusa v2: records every price change and serves the lowest price from the 30 days before a reduction.",
   "author": "Oskar Tracz <contact@traczoskar.dev> (https://github.com/traczoskar)",
   "license": "MIT",
@@ -13,8 +13,12 @@
     "url": "https://github.com/traczoskar/medusa-plugin-omnibus/issues"
   },
   "files": [
-    ".medusa/server"
+    ".medusa/server",
+    "CHANGELOG.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     "./package.json": "./package.json",
     "./workflows": "./.medusa/server/src/workflows/index.js",

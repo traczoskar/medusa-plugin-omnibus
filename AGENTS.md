@@ -53,6 +53,9 @@ Node `>= 22.22.0`; `.nvmrc` pins 24 for development. Yarn 4.
   with type declarations. Everything else is internal and may change in
   any release.
 - A new rule needs a scenario in `SPEC.md` and a test.
+- A release bumps `version` in `package.json`, adds a `CHANGELOG.md`
+  entry and pushes the tag `v<version>`. `.github/workflows/release.yml`
+  publishes it to npm after a reviewer approves the `npm` environment.
 
 ## Style
 

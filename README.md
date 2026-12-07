@@ -13,8 +13,6 @@ the 30 days before a reduction, ready to show next to a reduced price.
 > property-based and integration tests, but it has not run in a live store
 > so far. You use it at your own risk. Check the reference prices it returns
 > against your own records before you rely on them.
->
-> The package is not published to npm yet.
 
 > [!NOTE]
 > This plugin helps you meet a legal requirement, but it is not legal
@@ -30,11 +28,13 @@ the 30 days before a reduction, ready to show next to a reduced price.
 - [Configuration](#configuration)
 - [Showing the reference price](#showing-the-reference-price)
 - [How the reference price is computed](#how-the-reference-price-is-computed)
+- [Legal background](#legal-background)
 - [Recording prices yourself](#recording-prices-yourself)
 - [Repairing the history](#repairing-the-history)
 - [Module API](#module-api)
 - [Concurrency and deployment](#concurrency-and-deployment)
 - [Limitations](#limitations)
+- [FAQ](#faq)
 - [Development](#development)
 - [Contributing](#contributing)
 - [License](#license)
@@ -193,6 +193,41 @@ Amounts are the amounts stored in Medusa, with or without tax as your price
 preferences say. Show the reference with the same tax treatment as the
 current price.
 
+### Example: a React component
+
+A component for a Next.js storefront, such as the Medusa starter. Fetch
+the prices on the server, next to the product, and pass one variant's entry
+in:
+
+```tsx
+type OmnibusPrice = {
+  current_amount: number | null
+  as_of: string | null
+  reference: { amount: number; label: "full_window" | "partial_window" } | null
+}
+
+export function OmnibusNote({
+  omnibus,
+  currencyCode,
+  isShownAsReduced,
+}: {
+  omnibus: OmnibusPrice | undefined
+  currencyCode: string
+  isShownAsReduced: boolean
+}) {
+  if (!isShownAsReduced || !omnibus?.reference) return null
+  const amount = new Intl.NumberFormat("en-IE", {
+    style: "currency",
+    currency: currencyCode.toUpperCase(),
+  }).format(omnibus.reference.amount)
+  return <p className="text-small-regular">Lowest price in the 30 days before the reduction: {amount}</p>
+}
+```
+
+Medusa v2 stores amounts in the main unit (`100` is 100.00 EUR), so they
+format as they are. Write the wording your country's rules and your shop's
+language call for.
+
 ## How the reference price is computed
 
 The plugin builds the effective price over time: the price a customer paid
@@ -213,6 +248,36 @@ to 70, and at 15:00 to 60. At the 70 step the reference is 100. At the 60
 step it is 70.
 
 [SPEC.md](./SPEC.md) lists every rule and the scenarios the tests cover.
+
+## Legal background
+
+Article 6a of Directive 98/6/EC on consumer protection in the indication of
+prices, added by Directive (EU) 2019/2161 (the "Omnibus" directive),
+applies in the EU since 28 May 2022:
+
+- Any announcement of a price reduction must show the prior price: the
+  lowest price the trader applied during a period of at least 30 days
+  before the reduction.
+- Member States may set different rules for goods that perish or expire
+  quickly, and a shorter period for goods on the market for less than 30
+  days.
+- For a reduction that grows step by step without a break, Member States
+  may allow the prior price to be the price before the first step.
+
+The European Commission explains the article in its guidance
+(2021/C 526/02). National laws transpose it, and their rules and the
+regulators' readings differ.
+
+What the plugin does:
+
+- It applies the 30-day rule to each reduction step: every step cites the
+  lowest price of its own window (see [How the reference price is
+  computed](#how-the-reference-price-is-computed)). It does not offer the
+  "price before the first step" option yet.
+- `windowDays` sets a longer window where a country asks for one.
+- It has no special rules for perishable goods.
+- The `partial_window` label tells you when the history is shorter than
+  the window, so you can apply the rule for new products where you sell.
 
 ## Recording prices yourself
 
@@ -330,6 +395,38 @@ the next full sync, repairs the history. To repair it at once, call
   syncs again or the next full sync.
 - Prices from before the installation are unknown to the plugin.
 
+## FAQ
+
+**Why is a reference returned when the price did not go down?**
+The plugin cannot know when you announce a reduction. It gives the
+reference for the current price step, and your storefront shows it next to
+any price it presents as reduced.
+
+**What should I show for `partial_window`?**
+The amount is still the lowest price the history knows for that period.
+Most shops show it as usual. Check your national rules for products on the
+market for less than the window.
+
+**What happens to prices from before the installation?**
+The plugin does not know them. History starts on the first
+`npx medusa db:migrate` after installation, and references are
+`partial_window` until it covers a whole window.
+
+**Are customer group, sales channel and quantity prices recorded?**
+No. They are not prices every customer sees, so they do not count.
+
+**I changed prices with a script that calls the Pricing module. What now?**
+Run `recordPriceHistoryWorkflow` for what you changed, or wait for the
+daily full sync. See [Recording prices yourself](#recording-prices-yourself).
+
+**Does it work with several Medusa processes?**
+Yes, with a shared locking provider. See [Concurrency and
+deployment](#concurrency-and-deployment).
+
+**Can I remove the plugin?**
+Remove it from `medusa-config.ts`. The `omnibus_price_entry` table stays
+in your database until you drop it.
+
 ## Development
 
 ```bash
@@ -350,6 +447,9 @@ SMOKE_DATABASE_URL=postgres://postgres:postgres@localhost:5433/omnibus_smoke scr
 Issues and pull requests are welcome. Read [AGENTS.md](./AGENTS.md) for the
 project layout and rules, and [SPEC.md](./SPEC.md) before changing any
 rule: every rule needs a scenario and a test.
+
+Report security issues privately, as described in [SECURITY.md](./SECURITY.md).
+Changes between versions are listed in [CHANGELOG.md](./CHANGELOG.md).
 
 ## License
 

@@ -1,0 +1,44 @@
+name: Release
+
+# Publishes the package to npm when a version tag (v1.2.3) is pushed. The
+# job runs in the `npm` environment, so a required reviewer approves every
+# release. npm trusts this workflow through Trusted Publishing: no token is
+# stored, and the package gets a provenance statement.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+      - name: Check that the tag matches the package version
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $version" >&2
+            exit 1
+          fi
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn typecheck
+      - run: yarn lint
+      - run: yarn test:unit
+      # Trusted Publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@11
+      # `prepublishOnly` builds the plugin first.
+      - run: npm publish --access public
