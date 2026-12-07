@@ -27,6 +27,21 @@ function ReferenceCell({ price }: { price: VariantPrice }) {
   )
 }
 
+function CurrentCell({ price }: { price: VariantPrice }) {
+  const count = price.promotions.length
+  return (
+    <div className="flex flex-col">
+      <Text size="small">{formatMoney(price.current_amount, price.currency_code)}</Text>
+      {count > 0 && (
+        <Text size="xsmall" className="text-ui-fg-subtle">
+          {count === 1 ? "with a promotion" : `with ${count} promotions`}, list price{" "}
+          {formatMoney(price.catalog_amount, price.currency_code)}
+        </Text>
+      )}
+    </div>
+  )
+}
+
 function StepsDrawer({ row, windowDays }: { row: Row; windowDays: number }) {
   const { price } = row
   return (
@@ -94,7 +109,7 @@ const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminPr
         <Heading level="h2">Omnibus prices</Heading>
         <Text size="small" className="text-ui-fg-subtle">
           Lowest price of the {windowDays} days before each current price, from the recorded
-          history. Prices of the whole currency only.
+          history. Prices of the whole currency only, with recorded promotions.
         </Text>
       </div>
       {loading && !data ? (
@@ -104,6 +119,11 @@ const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminPr
       ) : error ? (
         <Text size="small" className="px-6 py-4 text-ui-fg-error">
           Could not load the price history: {error}
+        </Text>
+      ) : data?.excluded ? (
+        <Text size="small" className="px-6 py-4 text-ui-fg-subtle">
+          Left out by the plugin options (excludeProductTags or excludeGiftCards): no history is
+          recorded, and the store route leaves its variants out.
         </Text>
       ) : rows.length === 0 ? (
         <Text size="small" className="px-6 py-4 text-ui-fg-subtle">
@@ -135,7 +155,7 @@ const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminPr
                   </div>
                 </Table.Cell>
                 <Table.Cell>
-                  {formatMoney(row.price.current_amount, row.price.currency_code)}
+                  <CurrentCell price={row.price} />
                 </Table.Cell>
                 <Table.Cell>
                   {row.price.on_sale ? (

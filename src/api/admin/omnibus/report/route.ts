@@ -3,7 +3,8 @@ import type { AuthenticatedMedusaRequest, MedusaResponse } from "@medusajs/frame
 import type { VariantPriceInsight } from "../../../../lib/insight"
 import { OMNIBUS_MODULE } from "../../../../modules/omnibus"
 import type OmnibusModuleService from "../../../../modules/omnibus/service"
-import { queryOf } from "../../../../utils/query"
+import { loadProductVariantIds } from "../../../../utils/variants"
+import { queryOf, type Query } from "../../../../utils/query"
 import { assertAdminViews, loadInsights, readSettings } from "../insights"
 import type { AdminOmnibusReportIssue, AdminOmnibusReportResponse } from "../types"
 import type { AdminOmnibusReportQueryType } from "./validators"
@@ -33,11 +34,36 @@ function toIssue({ variant_id, currency_code, insight }: Flagged, variant?: Vari
 }
 
 /**
- * Every variant on sale now whose regular price, the one storefronts
- * usually cross out, is above the lowest price of the window. Only prices
- * of the whole currency count; region prices are left out. The sale rows
- * are found by the database clock and judged by the application clock; the
- * two differ by far less than any price step.
+ * Variants to check per currency: those with a sale price now and, with
+ * `promotions` on, those of the products a recorded promotion applies to now.
+ */
+async function loadReducedVariantIds(
+  omnibus: OmnibusModuleService,
+  query: Query,
+  currencyCode: string | undefined
+): Promise<Record<string, string[]>> {
+  const reduced = await omnibus.listSaleVariantIds(currencyCode)
+  const { promotions } = await omnibus.getOptions()
+  if (!promotions) return reduced
+  const variantIds = await loadProductVariantIds(
+    query,
+    await omnibus.listPromotedProductIds(currencyCode)
+  )
+  if (variantIds.length === 0) return reduced
+  const currencies = currencyCode ? [currencyCode] : await omnibus.listCurrencyCodes(variantIds)
+  for (const code of currencies) {
+    reduced[code] = [...new Set([...(reduced[code] ?? []), ...variantIds])].sort()
+  }
+  return reduced
+}
+
+/**
+ * Every variant on sale now, through a sale price list or a recorded
+ * promotion, whose regular price, the one storefronts usually cross out, is
+ * above the lowest price of the window. Only prices of the whole currency
+ * count; region prices are left out. The reduced rows are found by the
+ * database clock and judged by the application clock; the two differ by far
+ * less than any price step.
  */
 export async function GET(
   req: AuthenticatedMedusaRequest<unknown, AdminOmnibusReportQueryType>,
@@ -45,7 +71,11 @@ export async function GET(
 ) {
   await assertAdminViews(req.scope)
   const omnibus = req.scope.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
-  const onSale = await omnibus.listSaleVariantIds(req.validatedQuery.currency_code)
+  const onSale = await loadReducedVariantIds(
+    omnibus,
+    queryOf(req.scope),
+    req.validatedQuery.currency_code
+  )
   const settings = await readSettings(req.scope, new Date())
   let checked = 0
   const flagged: Flagged[] = []

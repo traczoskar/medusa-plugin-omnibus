@@ -1,6 +1,9 @@
 import { covers, endTime } from "./interval"
 import { sameMoney } from "./money"
+import { applyPromotions, type PromotionPoint } from "./promotions"
 import type { HistoryPoint } from "./types"
+
+export type { PromotionPoint } from "./promotions"
 
 /** A stretch of time with one effective unit price. `to: null` has no end. */
 export type PriceSegment = {
@@ -10,8 +13,33 @@ export type PriceSegment = {
 }
 
 /** Drops rows that never applied: an interval that ends at or before its start. */
-function appliedPoints(points: readonly HistoryPoint[]): HistoryPoint[] {
+function appliedPoints<T extends { valid_from: Date; valid_to: Date | null }>(points: readonly T[]): T[] {
   return points.filter((point) => endTime(point.valid_to) > point.valid_from.getTime())
+}
+
+/** Promotions that ever applied in a currency: without a currency, or in that one. */
+function promotionsIn(promotions: readonly PromotionPoint[], currencyCode: string): PromotionPoint[] {
+  return appliedPoints(promotions).filter(
+    (promotion) => promotion.currency_code === null || promotion.currency_code === currencyCode
+  )
+}
+
+/** Promotions that apply in a currency at `at`. */
+export function promotionsAt(
+  promotions: readonly PromotionPoint[],
+  currencyCode: string,
+  at: Date
+): PromotionPoint[] {
+  const time = at.getTime()
+  return promotionsIn(promotions, currencyCode).filter((promotion) =>
+    covers(promotion.valid_from, promotion.valid_to, time)
+  )
+}
+
+/** Unit price from the price rows in effect at `at`, without promotions. Null when none applies. */
+export function catalogAmountAt(points: readonly HistoryPoint[], at: Date): number | null {
+  const time = at.getTime()
+  return amountOf(points.filter((point) => covers(point.valid_from, point.valid_to, time)))
 }
 
 /**
@@ -50,18 +78,23 @@ export function amountOf(active: readonly HistoryPoint[]): number | null {
  * same amount at the currency's precision merge, so a segment starts at the
  * moment its price began to apply. Time when no price applies is a gap.
  *
+ * `promotions` are discounts on top of the catalog price (see
+ * `applyPromotions`); their starts and ends are steps like a price change.
+ *
  * Sweeps the rows once in start order. The rows in effect at one moment are
  * at most one per history key, so this stays close to O(n log n).
  */
 export function effectiveTimeline(
   points: readonly HistoryPoint[],
-  currencyCode: string
+  currencyCode: string,
+  promotions: readonly PromotionPoint[] = []
 ): PriceSegment[] {
   const byStart = appliedPoints(points).sort(
     (left, right) => left.valid_from.getTime() - right.valid_from.getTime()
   )
+  const discounts = promotionsIn(promotions, currencyCode)
   const instants = new Set<number>()
-  for (const point of byStart) {
+  for (const point of [...byStart, ...discounts]) {
     instants.add(point.valid_from.getTime())
     if (point.valid_to) instants.add(point.valid_to.getTime())
   }
@@ -76,8 +109,13 @@ export function effectiveTimeline(
       active.push(byStart[next]!)
       next += 1
     }
-    const amount = amountOf(active)
-    if (amount === null) return
+    const catalog = amountOf(active)
+    if (catalog === null) return
+    const amount = applyPromotions(
+      catalog,
+      discounts.filter((promotion) => covers(promotion.valid_from, promotion.valid_to, start)),
+      currencyCode
+    )
     const following = times[index + 1]
     const to = following === undefined ? null : new Date(following)
     const last = segments[segments.length - 1]

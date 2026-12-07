@@ -34,7 +34,16 @@ module.exports = defineConfig({
   plugins: [
     {
       resolve: path.resolve(__dirname, "../.."),
-      options: { currencies: ["eur"], timeZone: "Europe/Warsaw", maxConcurrentSyncs: 2 },
+      options: {
+        currencies: ["eur"],
+        timeZone: "Europe/Warsaw",
+        maxConcurrentSyncs: 2,
+        reconcileSchedule: "15 3 * * *",
+        promotions: true,
+        promotionCodes: ["PUBLIC10"],
+        excludeProductTags: ["no-omnibus"],
+        excludeGiftCards: true,
+      },
     },
   ],
 })

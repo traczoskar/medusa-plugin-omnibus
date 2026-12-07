@@ -1,3 +1,5 @@
+import { CronExpressionParser } from "cron-parser"
+
 import { assertTimeZone } from "./calendar"
 import { DEFAULT_WINDOW_DAYS, MIN_WINDOW_DAYS, PRICE_LIST_TYPES, type PriceListType } from "./types"
 
@@ -27,12 +29,41 @@ export type OmnibusPluginOptions = {
    */
   reconcile?: boolean
   /**
+   * When the daily job runs: a cron expression with 5 fields (or 6 with
+   * seconds), in the server's time zone. Default: `"30 2 * * *"`, every day
+   * at 02:30.
+   */
+  reconcileSchedule?: string
+  /**
    * Show the plugin's views in the admin: the price section on the product
    * page and the Omnibus report. With `false` the section is hidden, the
    * report page says it is turned off, and their admin routes answer 404.
    * Default: true.
    */
   admin?: boolean
+  /**
+   * Record automatic promotions of the Promotions module that lower the
+   * price of a product for every customer, and include them in the price
+   * history and the current price. Default: false.
+   */
+  promotions?: boolean
+  /**
+   * Promotions applied with a code that also count as public price
+   * reductions, because the code is announced to everyone: a list of codes,
+   * or `"targeted"` for every code promotion that targets products. A code
+   * promotion with `omnibus_public: true` in its metadata counts too, so
+   * the admin can mark one without a deploy. Only read when `promotions` is
+   * true. Default: none.
+   */
+  promotionCodes?: string[] | "targeted"
+  /**
+   * Products the plugin leaves out, by the value of a product tag, for
+   * example `["no-omnibus"]`: no history, no promotions, and the store route
+   * leaves their variants out. Default: none.
+   */
+  excludeProductTags?: string[]
+  /** Leave out gift card products, like `excludeProductTags`. Default: false. */
+  excludeGiftCards?: boolean
 }
 
 export type ResolvedOmnibusOptions = {
@@ -42,7 +73,12 @@ export type ResolvedOmnibusOptions = {
   priceListTypes: PriceListType[]
   maxConcurrentSyncs: number | null
   reconcile: boolean
+  reconcileSchedule: string
   admin: boolean
+  promotions: boolean
+  promotionCodes: string[] | "targeted"
+  excludeProductTags: string[]
+  excludeGiftCards: boolean
 }
 
 export class OmnibusOptionsError extends Error {
@@ -129,13 +165,59 @@ function readMaxConcurrentSyncs(value: unknown, problems: string[]): number | nu
   return value
 }
 
-function readFlag(name: string, value: unknown, problems: string[]): boolean {
-  if (value === undefined) return true
+function readPromotionCodes(value: unknown, problems: string[]): string[] | "targeted" {
+  if (value === undefined) return []
+  if (value === "targeted") return value
+  if (!isStringArray(value) || value.some((code) => code.trim().length === 0)) {
+    problems.push('promotionCodes must be an array of promotion codes or "targeted"')
+    return []
+  }
+  return [...new Set(value.map((code) => code.trim()))]
+}
+
+function readProductTags(value: unknown, problems: string[]): string[] {
+  if (value === undefined) return []
+  if (!isStringArray(value) || value.some((tag) => tag.trim().length === 0)) {
+    problems.push("excludeProductTags must be an array of product tag values")
+    return []
+  }
+  return [...new Set(value.map((tag) => tag.trim()))]
+}
+
+function readFlag(
+  name: string,
+  value: unknown,
+  problems: string[],
+  fallback = true
+): boolean {
+  if (value === undefined) return fallback
   if (typeof value !== "boolean") {
     problems.push(`${name} must be true or false`)
-    return true
+    return fallback
   }
   return value
+}
+
+export const DEFAULT_RECONCILE_SCHEDULE = "30 2 * * *"
+
+/** A cron expression with 5 or 6 fields that Medusa's scheduler (cron-parser) accepts. */
+function readSchedule(value: unknown, problems: string[]): string {
+  if (value === undefined) return DEFAULT_RECONCILE_SCHEDULE
+  const fields = typeof value === "string" ? value.trim().split(/\s+/) : []
+  const schedule = fields.join(" ")
+  let valid = fields.length === 5 || fields.length === 6
+  if (valid) {
+    try {
+      CronExpressionParser.parse(schedule)
+    } catch {
+      valid = false
+    }
+  }
+  if (!valid) {
+    problems.push('reconcileSchedule must be a cron expression, for example "30 2 * * *"')
+    return DEFAULT_RECONCILE_SCHEDULE
+  }
+  return schedule
 }
 
 /** Applies defaults and reports every invalid option at once. */
@@ -154,7 +236,12 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
     maxConcurrentSyncs: readMaxConcurrentSyncs(raw.maxConcurrentSyncs, problems),
     reconcile: readFlag("reconcile", raw.reconcile, problems),
+    reconcileSchedule: readSchedule(raw.reconcileSchedule, problems),
     admin: readFlag("admin", raw.admin, problems),
+    promotions: readFlag("promotions", raw.promotions, problems, false),
+    promotionCodes: readPromotionCodes(raw.promotionCodes, problems),
+    excludeProductTags: readProductTags(raw.excludeProductTags, problems),
+    excludeGiftCards: readFlag("excludeGiftCards", raw.excludeGiftCards, problems, false),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved

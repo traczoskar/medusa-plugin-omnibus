@@ -16,7 +16,8 @@ returns that reference price through one store route.
 **At a glance**
 
 - **You get:** the reference price of each variant, labelled
-  `full_window` or `partial_window`.
+  `full_window` or `partial_window`, and the reduction computed from it.
+  Automatic promotions and public codes can count too (opt-in).
 - **Your storefront calls:** `GET /store/omnibus/prices`.
 - **In the admin:** the price history of each product and a report of
   sales whose crossed-out price is above the reference. See
@@ -44,10 +45,12 @@ returns that reference price through one store route.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Showing the reference price](#showing-the-reference-price)
+- [Promotions](#promotions)
 - [Admin](#admin)
 - [How the reference price is computed](#how-the-reference-price-is-computed)
 - [Legal background](#legal-background)
 - [Recording prices yourself](#recording-prices-yourself)
+- [Events](#events)
 - [Repairing the history](#repairing-the-history)
 - [Module API](#module-api)
 - [Concurrency and deployment](#concurrency-and-deployment)
@@ -78,11 +81,21 @@ This plugin keeps the history and computes the reference price for you.
 - Uses calendar days in your store's time zone, including days when clocks
   change, and compares amounts at the precision of each currency (JPY, KWD).
 - Records the current prices on installation and repairs the history every
-  day, so a missed event or a price written outside Medusa's workflows does
+  day, at a time you can set, so a missed event or a price written outside Medusa's workflows does
   not leave it behind for long.
 - Skips prices that are not public: price lists with rules (customer
   groups, sales channels), prices with rules other than a region, and
   quantity tiers.
+- Optionally records automatic promotions and the public codes you list
+  from the Promotions module, so the price includes them like in a cart.
+  A code can also be marked public in the admin, without a deploy. See
+  [Promotions](#promotions).
+- Leaves out products you choose, by a product tag or as gift cards. See
+  [Excluding products](#excluding-products).
+- Emits `omnibus.prices.updated` when the history of products changes, so
+  you can refresh a cached storefront. See [Events](#events).
+- Returns the reduction computed from the reference (`discount_percent`,
+  `savings_amount`), never from a crossed-out regular price.
 - Shows the price history, the reference and the sale status of every
   variant on the product page of the admin.
 - Reports every sale whose regular price, the one storefronts usually cross
@@ -155,7 +168,55 @@ days, references are labelled `partial_window`.
 | `priceListTypes` | `("sale" \| "override")[]` | both | Price list types that count as public prices. |
 | `maxConcurrentSyncs` | `number` | no limit | Syncs that may wait for or hold locks at once in one process. Set it to `2` with the Postgres locking provider. |
 | `reconcile` | `boolean` | `true` | Run the daily [full sync](#repairing-the-history). |
+| `reconcileSchedule` | `string` | `"30 2 * * *"` | When the full sync runs: a cron expression in the server's time zone. |
 | `admin` | `boolean` | `true` | Show the plugin's views in the admin. See [Admin](#admin). |
+| `promotions` | `boolean` | `false` | Record promotions of the Promotions module. See [Promotions](#promotions). |
+| `promotionCodes` | `string[] \| "targeted"` | `[]` | Codes whose promotions count as public. `"targeted"` counts every code promotion that targets products. A code can also be [marked in the admin](#marking-a-public-code-in-the-admin). |
+| `excludeProductTags` | `string[]` | `[]` | Values of product tags whose products the plugin leaves out. See [Excluding products](#excluding-products). |
+| `excludeGiftCards` | `boolean` | `false` | Leave out gift card products. |
+
+Every option in one place:
+
+```ts
+{
+  resolve: "medusa-plugin-omnibus",
+  options: {
+    timeZone: "Europe/Berlin",       // required
+    currencies: ["eur", "pln"],      // default: the store's currencies
+    windowDays: 30,                  // 30 to 365
+    priceListTypes: ["sale", "override"],
+    maxConcurrentSyncs: 2,           // with the Postgres locking provider
+    reconcile: true,                 // the daily full sync
+    reconcileSchedule: "30 2 * * *", // when it runs, in the server's time zone
+    admin: true,                     // the product section and the report
+    promotions: true,                // record promotions (default: false)
+    promotionCodes: ["WINTER10"],    // or "targeted"
+    excludeProductTags: ["no-omnibus"],
+    excludeGiftCards: true,
+  },
+}
+```
+
+### Excluding products
+
+Some products are not goods with a price reduction to show: gift cards,
+services, products sold only to businesses. Leave them out by a product tag
+or as gift cards:
+
+```ts
+options: {
+  timeZone: "Europe/Berlin",
+  excludeProductTags: ["no-omnibus"],
+  excludeGiftCards: true,
+}
+```
+
+An excluded product gets no new price or promotion history, its open rows
+end on the next sync of the product (adding the tag in the admin is one),
+the store route leaves its variants out as if they did not exist, and the
+product widget says it is left out. Removing the tag records the current
+prices, sale prices and promotions again from that moment. Renaming or deleting a tag emits no product
+event, so the next full sync applies it.
 
 ## Showing the reference price
 
@@ -178,7 +239,12 @@ sales channel.
     "variant_123": {
       "current_amount": 80,
       "as_of": "2026-03-15T09:00:00.000Z",
-      "reference": { "amount": 100, "label": "full_window" }
+      "reference": { "amount": 100, "label": "full_window" },
+      "catalog_amount": 80,
+      "promotions": [],
+      "is_reduction": true,
+      "discount_percent": 20,
+      "savings_amount": 20
     }
   }
 }
@@ -186,14 +252,26 @@ sales channel.
 
 | Field | Description |
 |---|---|
-| `current_amount` | The unit price in effect now, from the history. |
+| `current_amount` | The unit price in effect now, from the history, with recorded promotions. |
 | `as_of` | Start of the step that set the current price, or the `as_of` you asked for. |
 | `reference.amount` | The lowest price customers paid before that step (see below). |
 | `reference.label` | `full_window` or `partial_window` (see below). |
 | `reference` | `null` when no price applied before the step. |
+| `catalog_amount` | The unit price in effect now without promotions: what your price lists set. |
+| `promotions` | Recorded promotions in `current_amount`, in the order Medusa applies them: `{ promotion_id, type, value, from, to }`. Empty unless `promotions` is on. |
+| `is_reduction` | `current_amount` is below `reference.amount` at the currency's precision. |
+| `discount_percent` | The percentage off `reference.amount`, rounded down. `null` when it is not a reduction. |
+| `savings_amount` | The amount off `reference.amount`. `null` when it is not a reduction. |
+
+Compute any "-20%" badge from `discount_percent`, not from a crossed-out
+regular price: the Court of Justice of the EU held in C-330/23 (Aldi Sued,
+2024) that an announced percentage must refer to the prior price.
+`is_reduction` only compares two amounts; it does not know how long ago
+the price dropped. Whether you still announce a reduction is your call.
 
 Only variants of published products in the key's sales channels are
-returned. Other ids are left out.
+returned, without the products the options [exclude](#excluding-products).
+Other ids are left out.
 
 On the storefront, show the reference whenever you present a price as
 reduced:
@@ -235,6 +313,8 @@ type OmnibusPrice = {
   current_amount: number | null
   as_of: string | null
   reference: { amount: number; label: "full_window" | "partial_window" } | null
+  is_reduction: boolean
+  discount_percent: number | null
 }
 
 export function OmnibusNote({
@@ -251,13 +331,103 @@ export function OmnibusNote({
     style: "currency",
     currency: currencyCode.toUpperCase(),
   }).format(omnibus.reference.amount)
-  return <p className="text-small-regular">Lowest price in the 30 days before the reduction: {amount}</p>
+  return (
+    <p className="text-small-regular">
+      {omnibus.is_reduction && `-${omnibus.discount_percent}% `}
+      Lowest price in the 30 days before the reduction: {amount}
+    </p>
+  )
 }
 ```
 
 Medusa v2 stores amounts in the main unit (`100` is 100.00 EUR), so they
 format as they are. Write the wording your country's rules and your shop's
 language call for.
+
+## Promotions
+
+Off by default. With `promotions: true`, the plugin also records the
+promotions of Medusa's Promotions module that lower the price of a product
+for every customer, and applies them on top of the catalog price, like a
+cart does. In the EU, an automatic promotion or a code anyone can use is a
+price reduction like a sale price, so it counts for the 30-day reference.
+
+```ts
+{
+  resolve: "medusa-plugin-omnibus",
+  options: {
+    timeZone: "Europe/Berlin",
+    promotions: true,
+    // Codes you publish (in a banner, a newsletter, on the product page).
+    promotionCodes: ["WINTER10"],
+  },
+}
+```
+
+What counts:
+
+- active automatic promotions;
+- active promotions whose code is in `promotionCodes`, or whose metadata
+  marks them public (see below). With
+  `promotionCodes: "targeted"`, every code promotion that targets products
+  counts, which is how some regulators read codes shown next to products.
+  That includes codes you send to a few customers only: use it only when
+  every such code is public, and list the codes otherwise;
+- percentage discounts on products or on the whole order, and fixed amounts
+  per unit (`allocation: each`) in the currency of the prices;
+- target rules on products, categories, collections, types and tags, with
+  the operators `eq`, `in` and `ne`, evaluated like Medusa does. A product
+  that is not discountable never gets a promotion.
+
+### Marking a public code in the admin
+
+To count a new public code without a change to `medusa-config` and a
+deploy, open the promotion in the admin, edit its metadata and add the key
+`omnibus_public` with the value `true`. The plugin records it like a listed
+code from that moment, and stops when you remove the key or set it to
+`false`. Through the API, send `metadata: { omnibus_public: true }`.
+
+What is left out, because the discount depends on the cart or the customer:
+
+| Reason | Promotion |
+|---|---|
+| `code` | A code that `promotionCodes` does not list and its metadata does not mark public (`omnibus_public`). |
+| `cart_rules` | Rules on the customer group, region, country, sales channel or cart totals. |
+| `customer_budget` | A campaign budget per customer, which Medusa skips in a guest cart. |
+| `buyget` | Buy X get Y. |
+| `shipping` | A discount on shipping. |
+| `fixed_across` | A fixed amount spread across the cart (`allocation: across`). |
+| `once` | A discount applied once per cart. |
+| `target_rules` | A target rule the plugin cannot evaluate, such as a numeric operator. |
+| `fixed_tax` | A fixed amount whose tax setting differs from the prices of its currency. |
+| `used_up` | Its limit or its campaign's budget is used up. |
+
+How it is recorded:
+
+- A promotion row runs from its campaign's `starts_at` to its `ends_at`,
+  but never starts before the sync that records it: nobody paid the price
+  before the promotion existed.
+- Several promotions stack in Medusa's order: the higher value first, each
+  taking from what the previous ones left. The result is rounded once to
+  the currency's minor unit.
+- Promotions follow events: a promotion or campaign created, changed or
+  deleted, and products whose categories, collection, type or tags change.
+  Medusa emits no event when a campaign starts or ends; the dates are in
+  the rows already.
+- A promotion's limit or its campaign's budget is used up by an order,
+  without a promotion event. On `order.placed` the plugin ends the rows of
+  the promotions of that order that are used up, and the daily full sync
+  catches any it missed.
+- Turning `promotions` off stops reading the rows, and the next full sync
+  ends the open ones, so the history shows when the promotions stopped
+  counting. Turning it on again records the current promotions at the next
+  event or full sync. Call `POST /admin/omnibus/reconcile` after you change
+  the option to do it at once.
+
+The admin's Omnibus page lists every active promotion that may count, with
+its status and the reason it is left out, also while `promotions` is off,
+so you can check before you turn it on. It warns when promotions would
+count but the option is off.
 
 ## Admin
 
@@ -276,10 +446,14 @@ details lists each variant per currency:
 - a **History** drawer with the price steps since the start of the window
   of the current price.
 
+For a product that `excludeProductTags` or `excludeGiftCards` leaves out,
+the section says so instead.
+
 ![Omnibus prices on the product page](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-product-prices.png)
 
 **Omnibus report.** A page in the admin sidebar lists every variant on sale
-now whose regular price is above the reference, with the amount the
+now (through a sale price list or a recorded promotion) whose regular price
+is above the reference, with the amount the
 crossed-out price overstates the reduction by. It happens when a price went
 up shortly before a sale, or when a sale is resumed within the window of an
 earlier one. Show the reference price next to the sale, or compute the
@@ -292,8 +466,9 @@ Both use admin routes you can call yourself:
 
 | Route | Returns |
 |---|---|
-| `GET /admin/omnibus/products/:id` | `{ product_id, window_days, variants: [{ id, title, sku, prices }] }`. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
-| `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many sale prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
+| `GET /admin/omnibus/products/:id` | `{ product_id, excluded, window_days, variants: [{ id, title, sku, prices }] }`. `excluded` is true when the options leave the product out; its variants then have no prices. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
+| `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many reduced prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
+| `GET /admin/omnibus/promotions` | `{ enabled, promotion_codes, promotions }`: each active promotion that may count, with `recorded` and the `skip` reason (see [Promotions](#promotions)). |
 
 `issue` is `"regular_above_reference"` or null. The report reads each
 variant on sale in batches of 200, and only as much history as its window
@@ -379,6 +554,39 @@ Every input field is optional; pass what changed:
 | `price_list_ids` | Price lists that were created, changed or deleted. |
 | `price_list_prices` | `[{ price_list_id, price_set_ids }]`: prices added to, changed in or removed from a price list. |
 
+For promotions changed outside Medusa's workflows, run
+`recordPromotionHistoryWorkflow` with `promotion_ids`, `campaign_ids` or
+`product_ids`.
+
+## Events
+
+After a sync changes the history of some products, the plugin emits
+`omnibus.prices.updated` with `{ product_ids }`. Use it to refresh what you
+cache: a storefront page, a search index, a product feed.
+
+```ts
+// src/subscribers/omnibus-prices-updated.ts
+import type { SubscriberArgs, SubscriberConfig } from "@medusajs/framework"
+import { OmnibusEvents, type OmnibusPricesUpdatedData } from "medusa-plugin-omnibus/modules/omnibus"
+
+export default async function handler({ event }: SubscriberArgs<OmnibusPricesUpdatedData>) {
+  // For example, revalidate the storefront pages of these products.
+  await fetch(`${process.env.STOREFRONT_URL}/api/revalidate`, {
+    method: "POST",
+    body: JSON.stringify({ product_ids: event.data.product_ids }),
+  })
+}
+
+export const config: SubscriberConfig = { event: OmnibusEvents.PRICES_UPDATED }
+```
+
+The event comes when the history is written, not when a planned change
+takes effect: a sale price list or a campaign that starts tomorrow emits it
+today. A sync that changes nothing emits nothing. One message names at most
+500 products, so a large sync emits several, and one product change can
+emit two (its prices and its promotions sync apart). If the event bus
+fails, the plugin logs a warning and keeps the written history.
+
 ## Repairing the history
 
 A full sync records the current price of every variant and price list
@@ -387,16 +595,21 @@ were deleted without an event. A price that did not change is not recorded
 twice, so it is safe to run at any time. It runs:
 
 - once, on the first `npx medusa db:migrate` after installation;
-- every day at 02:30 in the server's time zone, unless `reconcile` is
-  `false`. Like every Medusa scheduled job, it runs in a worker or shared
+- every day at 02:30 in the server's time zone, or on the cron expression
+  of `reconcileSchedule` (for example `"0 4 * * *"`, or `"0 */6 * * *"` for
+  every 6 hours), unless `reconcile` is `false`. Medusa Cloud servers run
+  in UTC. Like every Medusa scheduled job, it runs in a worker or shared
   instance;
 - when an admin calls `POST /admin/omnibus/reconcile`. The route starts the
-  sync in the background and answers `202` with `{ "status": "started" }`,
-  or `{ "status": "already_running" }` when one already runs in that
-  process.
+  sync of prices and then of promotions in the background and answers
+  `202` with `{ "status": "started" }`, or `{ "status": "already_running" }`
+  when one already runs in that process.
 
-Variants sync in batches of 200 and price lists one at a time. A batch
-that fails is logged and the rest go on. If the ids cannot be read at all
+Variants sync in batches of 200, price lists one at a time and promotions
+in batches of 20. A promotion reads only the products its target rules
+can select: those of its products, categories, collections, types or tags,
+and every product only when it targets the whole catalog. A batch that
+fails is logged and the rest go on. If the ids cannot be read at all
 (the database is down), the sync stops and logs the error. In the
 migration script that error fails `db:migrate`, and the script runs again
 on the next `db:migrate`.
@@ -420,7 +633,15 @@ const history = await omnibus.listHistory({ variant_ids: ["variant_123"], curren
 | `listRecordedVariantIds(product_ids)` | Variants of those products with a price in effect now or later. |
 | `listOpenHistoryIds()` | `{ variant_ids, price_list_ids }` with a price in effect now or later. |
 | `getOptions()` | The options with defaults applied. |
-| `syncHistory(scopes, desired)` | The writer behind the workflow. The caller must hold the scopes' locks while it reads `desired` and calls it. Use `recordPriceHistoryWorkflow` instead. |
+| `listPromotionHistory({ product_ids, since? })` | Recorded promotion rows per product, oldest first. |
+| `listOpenPromotionIds(product_ids?)` | Promotions with a row in effect now or later. |
+| `listPromotedProductIds(currency_code?)` | Products with a promotion row in effect now. |
+| `listPromotionIdsOfCampaigns(campaign_ids)` | Promotions with any row recorded in those campaigns. |
+| `syncHistory(scopes, desired)` | The writer behind the workflow. Returns the counts of dropped, ended, extended and created rows and the `product_ids` it changed. The caller must hold the scopes' locks while it reads `desired` and calls it. Use `recordPriceHistoryWorkflow` instead. |
+| `syncPromotionHistory(scopes, desired)` | The same for promotion rows. Use `recordPromotionHistoryWorkflow` instead. |
+
+The same entry point exports `OmnibusEvents` and the type
+`OmnibusPricesUpdatedData` for [the event](#events).
 
 The module also has the CRUD methods Medusa generates for every module
 (`createOmnibusPriceEntries` and so on). They skip the plugin's locks and
@@ -469,10 +690,16 @@ the next full sync, repairs the history. To repair it at once, call
   recorded, because they are not public prices.
 - Keep one tax-inclusive setting for a region and its currency: like Medusa
   when it picks a price, the plugin compares stored amounts as they are.
-- A price list sync that runs at the same time as the deletion of one of
-  its variants can leave that variant with one open list row until the list
-  syncs again or the next full sync.
+- A price list sync that runs at the same time as the deletion or the
+  exclusion of one of its variants can leave that variant with one open
+  list row until the list syncs again or the next full sync.
 - Prices from before the installation are unknown to the plugin.
+- Promotions for a region, a sales channel or a customer group are not
+  recorded yet. They may come in a later version.
+- A promotion the plugin leaves out still takes part in Medusa's stacking
+  in a real cart. When a cart also gets such a promotion with a higher
+  value, the recorded promotions after it take from a smaller remainder,
+  so that customer pays less than `current_amount`.
 
 ## FAQ
 
@@ -505,13 +732,28 @@ No. They are not prices every customer sees, so they do not count.
 Run `recordPriceHistoryWorkflow` for what you changed, or wait for the
 daily full sync. See [Recording prices yourself](#recording-prices-yourself).
 
+**How do I keep a cached storefront up to date?**
+Subscribe to `omnibus.prices.updated` and revalidate the pages of the
+products it names. A sale or a campaign that starts later emits it when it
+is saved, so also cache a page no longer than until the next planned
+change. See [Events](#events).
+
+**How do I leave gift cards or services out?**
+Set `excludeGiftCards: true`, and tag the other products with a tag listed
+in `excludeProductTags`. See [Excluding products](#excluding-products).
+
+**Can marketing make a new code public without a developer?**
+Yes. In the admin, add `omnibus_public` with the value `true` to the
+promotion's metadata. See [Marking a public code in the
+admin](#marking-a-public-code-in-the-admin).
+
 **Does it work with several Medusa processes?**
 Yes, with a shared locking provider. See [Concurrency and
 deployment](#concurrency-and-deployment).
 
 **Can I remove the plugin?**
-Remove it from `medusa-config.ts`. The `omnibus_price_entry` table stays
-in your database until you drop it.
+Remove it from `medusa-config.ts`. The `omnibus_price_entry` and
+`omnibus_promotion_entry` tables stay in your database until you drop them.
 
 ## Development
 

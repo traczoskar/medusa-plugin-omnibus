@@ -9,4 +9,10 @@ export default Module(OMNIBUS_MODULE, {
 })
 
 export { OmnibusModuleService }
-export type { HistorySyncResult, ListHistoryInput, OpenHistoryIds } from "./service"
+export { OmnibusEvents, type OmnibusPricesUpdatedData } from "./events"
+export type {
+  HistorySyncResult,
+  ListHistoryInput,
+  ListPromotionHistoryInput,
+  OpenHistoryIds,
+} from "./service"

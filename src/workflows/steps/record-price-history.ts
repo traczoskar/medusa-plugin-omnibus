@@ -13,15 +13,19 @@ import {
 import type { PriceListType } from "../../lib/types"
 import { OMNIBUS_MODULE } from "../../modules/omnibus"
 import type OmnibusModuleService from "../../modules/omnibus/service"
-import type { HistorySyncResult } from "../../modules/omnibus/service"
 import {
   loadPriceListScopes,
   loadPriceSetOwners,
   loadStoreCurrencies,
+  loadVariantPriceLists,
   loadVariants,
   loadVariantStates,
 } from "./catalog"
+import { excludesAny, exclusionOf, type ProductExclusion } from "../../lib/exclusions"
 import { createLimiter } from "../../lib/limiter"
+import { noHistoryChanges } from "../../lib/plan"
+import { emitPricesUpdated } from "../../utils/events"
+import { loadExcludedProductIds } from "../../utils/exclusions"
 import { queryOf, type Query } from "../../utils/query"
 
 export type RecordPriceHistoryInput = {
@@ -38,7 +42,7 @@ export type RecordPriceHistoryInput = {
 export const recordPriceHistoryStepId = "omnibus-record-price-history"
 
 /** How long a sync waits for another sync of the same scope to finish. */
-const LOCK_TIMEOUT_SECONDS = 60
+export const LOCK_TIMEOUT_SECONDS = 60
 
 type Limit = <T>(job: () => Promise<T>) => Promise<T>
 
@@ -53,7 +57,7 @@ const limiters = new Map<number, Limit>()
  * database connection for each of them, so a limit keeps a burst of events
  * from taking the whole connection pool.
  */
-function syncLimit(max: number | null): Limit {
+export function syncLimit(max: number | null): Limit {
   if (max === null) return unlimited
   let limit = limiters.get(max)
   if (!limit) {
@@ -63,11 +67,17 @@ function syncLimit(max: number | null): Limit {
   return limit
 }
 
-/** Which history each input touches. Reads only ids, never prices. */
+/**
+ * Which history each input touches. Reads only ids, never prices. When the
+ * options exclude products, a live variant without a row in effect also
+ * syncs the price lists that price it, so a product that is no longer
+ * excluded gets its sale prices back at once.
+ */
 async function scopesFor(
   query: Query,
   omnibus: OmnibusModuleService,
-  input: RecordPriceHistoryInput
+  input: RecordPriceHistoryInput,
+  exclusion: ProductExclusion
 ): Promise<HistoryScope[]> {
   const scopes: HistoryScope[] = []
   const productIds = input.product_ids ?? []
@@ -76,7 +86,18 @@ async function scopesFor(
     variantIds: [...(input.variant_ids ?? []), ...recorded],
     productIds,
   })
-  for (const id of variants.live) scopes.push({ kind: "base", variant_id: id })
+  for (const { variant_id } of variants.live) scopes.push({ kind: "base", variant_id })
+  if (excludesAny(exclusion) && variants.live.length > 0) {
+    const open = new Set(
+      await omnibus.listRecordedVariantIds(variants.live.map((variant) => variant.product_id))
+    )
+    const unrecorded = variants.live.flatMap((variant) =>
+      open.has(variant.variant_id) ? [] : [variant.variant_id]
+    )
+    for (const [listId, variantIds] of await loadVariantPriceLists(query, unrecorded)) {
+      scopes.push({ kind: "price_list", price_list_id: listId, variant_ids: variantIds })
+    }
+  }
   for (const id of variants.removed) scopes.push({ kind: "variant", variant_id: id })
   for (const id of input.price_list_ids ?? []) {
     scopes.push({ kind: "price_list", price_list_id: id, variant_ids: null })
@@ -99,16 +120,24 @@ async function scopesFor(
   return mergeScopes(scopes)
 }
 
-/** Current prices for the scopes. Runs while the scopes are locked. */
-async function desiredRowsFor(
+/**
+ * The scopes to sync and their current prices. Runs while the scopes are
+ * locked. A product the options exclude wants no rows: the base scope of
+ * its variant becomes a `variant` scope (same lock), which owns every row of
+ * the variant, so they all end.
+ */
+async function plannedSync(
   query: Query,
   scopes: readonly HistoryScope[],
-  settings: { currencies: readonly string[]; priceListTypes: readonly PriceListType[] }
-): Promise<DesiredRow[]> {
+  settings: {
+    currencies: readonly string[]
+    priceListTypes: readonly PriceListType[]
+    exclusion: ProductExclusion
+  }
+): Promise<{ scopes: HistoryScope[]; desired: DesiredRow[] }> {
   const baseIds = scopes.flatMap((scope) => (scope.kind === "base" ? [scope.variant_id] : []))
-  const rows = (await loadVariants(query, baseIds)).flatMap((variant) =>
-    desiredBaseRows(variant, settings.currencies)
-  )
+  const variants = await loadVariants(query, baseIds)
+  const rows = variants.flatMap((variant) => desiredBaseRows(variant, settings.currencies))
 
   const listScopes = scopes.flatMap((scope) => (scope.kind === "price_list" ? [scope] : []))
   const { lists, ownerByPriceSet } = await loadPriceListScopes(
@@ -127,7 +156,24 @@ async function desiredRowsFor(
       })
     )
   }
-  return rows
+
+  const excluded = await loadExcludedProductIds(
+    query,
+    [...variants.map((variant) => variant.product_id), ...rows.map((row) => row.product_id)],
+    settings.exclusion
+  )
+  if (excluded.size === 0) return { scopes: [...scopes], desired: rows }
+  const excludedVariants = new Set(
+    variants.flatMap((variant) => (excluded.has(variant.product_id) ? [variant.id] : []))
+  )
+  return {
+    scopes: scopes.map((scope) =>
+      scope.kind === "base" && excludedVariants.has(scope.variant_id)
+        ? { kind: "variant", variant_id: scope.variant_id }
+        : scope
+    ),
+    desired: rows.filter((row) => !excluded.has(row.product_id)),
+  }
 }
 
 /**
@@ -140,6 +186,8 @@ async function desiredRowsFor(
  * locking provider. Option `maxConcurrentSyncs` limits the syncs that wait
  * for or hold locks at once in one process.
  *
+ * Emits `omnibus.prices.updated` for the products whose history changed.
+ *
  * There is no compensation: the history records prices that were shown, and
  * the next sync of the same scope converges it again.
  */
@@ -149,26 +197,27 @@ export const recordPriceHistoryStep = createStep(
     const omnibus = container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
     const locking = container.resolve<ILockingModule>(Modules.LOCKING)
     const query = queryOf(container)
-    const scopes = await scopesFor(query, omnibus, input)
-    if (scopes.length === 0) {
-      return new StepResponse<HistorySyncResult>({ dropped: 0, ended: 0, extended: 0, created: 0 })
-    }
     const options = await omnibus.getOptions()
+    const exclusion = exclusionOf(options)
+    const scopes = await scopesFor(query, omnibus, input, exclusion)
+    if (scopes.length === 0) return new StepResponse(noHistoryChanges())
     const currencies = options.currencies ?? (await loadStoreCurrencies(query))
     const result = await syncLimit(options.maxConcurrentSyncs)(() =>
       locking.execute(
         lockKeys(scopes),
         async (signal) => {
-          const desired = await desiredRowsFor(query, scopes, {
+          const planned = await plannedSync(query, scopes, {
             currencies,
             priceListTypes: options.priceListTypes,
+            exclusion,
           })
           signal?.throwIfAborted()
-          return await omnibus.syncHistory(scopes, desired)
+          return await omnibus.syncHistory(planned.scopes, planned.desired)
         },
         { timeout: LOCK_TIMEOUT_SECONDS }
       )
     )
+    await emitPricesUpdated(container, result)
     return new StepResponse(result)
   }
 )

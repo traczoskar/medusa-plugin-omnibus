@@ -84,7 +84,12 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         priceListTypes: ["sale", "override"],
         maxConcurrentSyncs: null,
         reconcile: true,
+        reconcileSchedule: "30 2 * * *",
         admin: true,
+        promotions: false,
+        promotionCodes: [],
+        excludeProductTags: [],
+        excludeGiftCards: false,
       })
     })
 
@@ -92,7 +97,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
       await sync([BASE], [base(100)], "2026-03-01T10:00:00Z")
       await sync([BASE], [base(100)], "2026-03-05T10:00:00Z")
       const result = await sync([BASE], [base(80)], "2026-03-10T10:00:00Z")
-      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
+      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1, product_ids: ["prod_1"] })
       expect(await rows()).toEqual([
         expect.objectContaining({ amount: 100, valid_from: "2026-03-01T10:00:00.000Z", valid_to: "2026-03-10T10:00:00.000Z" }),
         expect.objectContaining({ amount: 80, valid_from: "2026-03-10T10:00:00.000Z", valid_to: null }),
@@ -148,6 +153,7 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         ended: 0,
         extended: 1,
         created: 0,
+        product_ids: ["prod_1"],
       })
       const live = (await rows()).filter((entry) => !entry.deleted)
       expect(live).toEqual([expect.objectContaining({ valid_from: "2026-03-01T10:00:00.000Z", valid_to: null })])
@@ -286,6 +292,65 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         since: at("2026-03-15T00:00:00Z"),
       })
       expect(history.variant_1!.map((point) => point.amount)).toEqual([90, 80])
+    })
+
+    describe("promotions", () => {
+      const SCOPE = { promotion_id: "promo_1", product_ids: null }
+      const discount = (value: number, from: string | null, to: string | null = null) => ({
+        promotion_id: "promo_1",
+        product_id: "prod_1",
+        campaign_id: "camp_1",
+        code: "BW20",
+        currency_code: null,
+        type: "percentage" as const,
+        value,
+        valid_from: from ? at(from) : null,
+        valid_to: to ? at(to) : null,
+      })
+      function syncPromotion(desired: ReturnType<typeof discount>[], now: string) {
+        setClock(now)
+        return service.syncPromotionHistory([SCOPE], desired)
+      }
+
+      it("records a planned promotion, keeps it, and ends it when the promotion stops", async () => {
+        const planned = discount(20, "2026-11-27T00:00:00Z", "2026-12-01T00:00:00Z")
+        expect(await syncPromotion([planned], "2026-11-20T10:00:00Z")).toEqual({
+          dropped: 0,
+          ended: 0,
+          extended: 0,
+          created: 1,
+          product_ids: ["prod_1"],
+        })
+        expect(await syncPromotion([planned], "2026-11-28T10:00:00Z")).toEqual({
+          dropped: 0,
+          ended: 0,
+          extended: 0,
+          created: 0,
+          product_ids: [],
+        })
+        expect(await syncPromotion([], "2026-11-29T10:00:00Z")).toMatchObject({ ended: 1 })
+
+        const history = await service.listPromotionHistory({ product_ids: ["prod_1", "prod_2"] })
+        expect(history.prod_2).toEqual([])
+        expect(history.prod_1).toEqual([
+          {
+            promotion_id: "promo_1",
+            type: "percentage",
+            value: 20,
+            currency_code: null,
+            valid_from: at("2026-11-27T00:00:00Z"),
+            valid_to: at("2026-11-29T10:00:00Z"),
+          },
+        ])
+      })
+
+      it("lists promotions with a row in effect now or later", async () => {
+        await syncPromotion([discount(10, null)], "2026-11-20T10:00:00Z")
+        setClock("2026-11-21T10:00:00Z")
+        expect(await service.listOpenPromotionIds()).toEqual(["promo_1"])
+        expect(await service.listOpenPromotionIds(["prod_1"])).toEqual(["promo_1"])
+        expect(await service.listOpenPromotionIds(["prod_9"])).toEqual([])
+      })
     })
   },
 })

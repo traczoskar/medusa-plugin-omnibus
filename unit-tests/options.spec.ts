@@ -9,7 +9,12 @@ describe("resolveOptions", () => {
       priceListTypes: ["sale", "override"],
       maxConcurrentSyncs: null,
       reconcile: true,
+      reconcileSchedule: "30 2 * * *",
       admin: true,
+      promotions: false,
+      promotionCodes: [],
+      excludeProductTags: [],
+      excludeGiftCards: false,
     })
   })
 
@@ -27,7 +32,12 @@ describe("resolveOptions", () => {
         priceListTypes: ["sale"],
         maxConcurrentSyncs: 2,
         reconcile: false,
+        reconcileSchedule: " 0  4 * * 1 ",
         admin: false,
+        promotions: true,
+        promotionCodes: [" BW20 ", "BW20", "WELCOME"],
+        excludeProductTags: [" no-omnibus ", "no-omnibus", "service"],
+        excludeGiftCards: true,
       })
     ).toEqual({
       currencies: ["eur", "pln"],
@@ -36,8 +46,16 @@ describe("resolveOptions", () => {
       priceListTypes: ["sale"],
       maxConcurrentSyncs: 2,
       reconcile: false,
+      reconcileSchedule: "0 4 * * 1",
       admin: false,
+      promotions: true,
+      promotionCodes: ["BW20", "WELCOME"],
+      excludeProductTags: ["no-omnibus", "service"],
+      excludeGiftCards: true,
     })
+    expect(
+      resolveOptions({ timeZone: "UTC", promotions: true, promotionCodes: "targeted" }).promotionCodes
+    ).toBe("targeted")
   })
 
   it("ignores keys it does not know", () => {
@@ -54,13 +72,30 @@ describe("resolveOptions", () => {
         priceListTypes: ["clearance"],
         maxConcurrentSyncs: 0,
         reconcile: "yes",
+        reconcileSchedule: "daily",
         admin: "no",
+        promotions: 1,
+        promotionCodes: ["", 5],
+        excludeProductTags: [" "],
+        excludeGiftCards: "yes",
       })
     } catch (caught) {
       error = caught
     }
     expect(error).toBeInstanceOf(OmnibusOptionsError)
-    expect((error as OmnibusOptionsError).problems).toHaveLength(7)
+    expect((error as OmnibusOptionsError).problems).toHaveLength(12)
+  })
+
+  it("takes a cron expression of 5 or 6 fields as the schedule", () => {
+    expect(resolveOptions({ timeZone: "UTC", reconcileSchedule: "0 */6 * * *" }).reconcileSchedule).toBe(
+      "0 */6 * * *"
+    )
+    expect(resolveOptions({ timeZone: "UTC", reconcileSchedule: "0 30 2 * * MON-FRI" }).reconcileSchedule).toBe(
+      "0 30 2 * * MON-FRI"
+    )
+    for (const schedule of ["", "* * * *", "0 0 0 0 0 0 0", "30 2 * * * ;", "99 25 * * *", "a b c d e", 230]) {
+      expect(() => resolveOptions({ timeZone: "UTC", reconcileSchedule: schedule })).toThrow(/reconcileSchedule/)
+    }
   })
 
   it("rejects a window shorter than 30 days", () => {

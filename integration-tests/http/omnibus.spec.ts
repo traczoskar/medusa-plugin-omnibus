@@ -4,216 +4,46 @@ import {
   createApiKeysWorkflow,
   createCustomerGroupsWorkflow,
   createPriceListsWorkflow,
-  createProductsWorkflow,
   createRegionsWorkflow,
-  createSalesChannelsWorkflow,
   deletePriceListsWorkflow,
-  linkSalesChannelsToApiKeyWorkflow,
   updatePriceListPricesWorkflow,
   updateProductsWorkflow,
   updateProductVariantsWorkflow,
 } from "@medusajs/medusa/core-flows"
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
-import type {
-  ILockingModule,
-  IPricingModuleService,
-  IUserModuleService,
-  MedusaContainer,
-} from "@medusajs/framework/types"
-import { ContainerRegistrationKeys, generateJwtToken, Modules } from "@medusajs/framework/utils"
+import type { ILockingModule, MedusaContainer } from "@medusajs/framework/types"
+import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 
-import type { HistoryPoint } from "../../src/lib/types"
-import { OMNIBUS_MODULE } from "../../src/modules/omnibus"
-import type OmnibusModuleService from "../../src/modules/omnibus/service"
 import omnibusReconcileJob from "../../src/jobs/medusa-plugin-omnibus-reconcile"
 import { recordAllPrices } from "../../src/utils/record-all-prices"
 import { recordPriceHistoryWorkflow } from "../../src/workflows"
+import {
+  DAY,
+  daysAgo,
+  historyOf,
+  isOpen,
+  omnibus,
+  responseOf,
+  seedHistory,
+  setEurPrice,
+  useShop,
+  waitFor,
+} from "./fixtures"
+import { configurationTests } from "./configuration"
+import { promotionTests } from "./promotions"
 
 jest.setTimeout(120_000)
 
-const DAY = 24 * 60 * 60 * 1000
-
-function omnibus(container: MedusaContainer): OmnibusModuleService {
-  return container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
-}
-
-async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 15_000
-  let value = await read()
-  while (!done(value)) {
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting, last value: ${JSON.stringify(value)}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    value = await read()
-  }
-  return value
-}
-
-function responseOf(error: { response: { status: number } }) {
-  return error.response
-}
-
-async function historyOf(container: MedusaContainer, variantId: string): Promise<HistoryPoint[]> {
-  const history = await omnibus(container).listHistory({
-    variant_ids: [variantId],
-    currency_code: "eur",
-  })
-  return history[variantId] ?? []
-}
-
-const isOpen = (row: HistoryPoint) => row.valid_to === null
-
-/**
- * Sets a variant's EUR unit price straight in the Pricing module. No workflow
- * runs, so no event starts a sync.
- */
-async function setEurPrice(container: MedusaContainer, variantId: string, amount: number) {
-  const query = container.resolve(ContainerRegistrationKeys.QUERY)
-  const { data } = await query.graph({
-    entity: "variant",
-    fields: ["price_set.id"],
-    filters: { id: variantId },
-  })
-  const priceSetId = (data[0] as { price_set: { id: string } }).price_set.id
-  await container.resolve<IPricingModuleService>(Modules.PRICING).updatePriceSets(priceSetId, {
-    prices: [
-      { amount, currency_code: "eur" },
-      { amount: 90, currency_code: "eur", min_quantity: 5 },
-      { amount: 120, currency_code: "usd" },
-    ],
-  })
-}
-
 medusaIntegrationTestRunner({
   cwd: path.join(__dirname),
-  testSuite: ({ api, getContainer, utils }) => {
+  testSuite: (suite) => {
+    const { api } = suite
+    const shop = useShop(suite)
+    const { settle, createProduct, createMug, createSaleList, adminHeaders } = shop
     let container: MedusaContainer
-    let salesChannelId: string
-    let publishableKey: string
-    let productCount = 0
 
-    /**
-     * Subscribers start their workflows after the emitting workflow ends.
-     * Wait until nothing is running twice in a row.
-     */
-    async function settle() {
-      for (let round = 0; round < 2; round += 1) {
-        await utils.waitWorkflowExecutions()
-        await new Promise((resolve) => setTimeout(resolve, 300))
-      }
-    }
-
-    type ProductSetup = {
-      status?: "published" | "draft"
-      inChannel?: boolean
-      sizes?: string[]
-      /** An extra EUR price that applies only in this region. */
-      regionPrice?: { region_id: string; amount: number }
-    }
-
-    /** A product with one variant per size, each priced 100 EUR, 120 USD and 90 EUR from 5 units. */
-    async function createProduct(setup: ProductSetup = {}) {
-      const sizes = setup.sizes ?? ["One size"]
-      productCount += 1
-      const { result: products } = await createProductsWorkflow(container).run({
-        input: {
-          products: [
-            {
-              title: `Ceramic mug ${productCount}`,
-              status: setup.status ?? "published",
-              sales_channels: setup.inChannel === false ? [] : [{ id: salesChannelId }],
-              options: [{ title: "Size", values: sizes }],
-              variants: sizes.map((size) => ({
-                title: size,
-                options: { Size: size },
-                prices: [
-                  { amount: 100, currency_code: "eur" },
-                  { amount: 90, currency_code: "eur", min_quantity: 5 },
-                  { amount: 120, currency_code: "usd" },
-                  ...(setup.regionPrice
-                    ? [
-                        {
-                          amount: setup.regionPrice.amount,
-                          currency_code: "eur",
-                          rules: { region_id: setup.regionPrice.region_id },
-                        },
-                      ]
-                    : []),
-                ],
-              })),
-            },
-          ],
-        },
-      })
-      const product = products[0]!
-      const variantIds = product.variants.map((variant) => variant.id)
-      for (const id of variantIds) {
-        await waitFor(() => historyOf(container, id), (rows) => rows.length === 1)
-      }
-      await settle()
-      return { productId: product.id, variantIds }
-    }
-
-    async function createMug(setup: ProductSetup = {}): Promise<string> {
-      const { variantIds } = await createProduct(setup)
-      return variantIds[0]!
-    }
-
-    async function createSaleList(
-      prices: Array<{ variant_id: string; amount: number }>,
-      rules?: Record<string, string[]>
-    ) {
-      const { result: lists } = await createPriceListsWorkflow(container).run({
-        input: {
-          price_lists_data: [
-            {
-              title: "Spring sale",
-              description: "Spring sale",
-              status: "active",
-              ...(rules ? { rules } : {}),
-              prices: prices.map((price) => ({ ...price, currency_code: "eur" })),
-            },
-          ],
-        },
-      })
-      return lists[0]!.id
-    }
-
-    /** Headers of a signed-in admin user. */
-    async function adminHeaders() {
-      const user = await container
-        .resolve<IUserModuleService>(Modules.USER)
-        .createUsers({ email: `admin-${Date.now()}@example.com` })
-      const token = generateJwtToken(
-        {
-          actor_id: user.id,
-          actor_type: "user",
-          auth_identity_id: "authid_test",
-          app_metadata: { user_id: user.id },
-        },
-        { secret: "integration-tests", expiresIn: "1h" }
-      )
-      return { authorization: `Bearer ${token}` }
-    }
-
-    beforeEach(async () => {
-      container = getContainer()
-      const { result: channels } = await createSalesChannelsWorkflow(container).run({
-        input: { salesChannelsData: [{ name: "Webshop" }] },
-      })
-      salesChannelId = channels[0]!.id
-      const { result: keys } = await createApiKeysWorkflow(container).run({
-        input: { api_keys: [{ title: "Storefront", type: "publishable", created_by: "test" }] },
-      })
-      publishableKey = keys[0]!.token
-      await linkSalesChannelsToApiKeyWorkflow(container).run({
-        input: { id: keys[0]!.id, add: [salesChannelId] },
-      })
-    })
-
-    afterEach(async () => {
-      await settle()
+    beforeEach(() => {
+      container = shop.container
     })
 
     it("records the base unit price when a product is created", async () => {
@@ -359,7 +189,13 @@ medusaIntegrationTestRunner({
       })
 
       const { result } = await run
-      expect(result).toEqual({ dropped: 0, ended: 1, extended: 0, created: 1 })
+      expect(result).toEqual({
+        dropped: 0,
+        ended: 1,
+        extended: 0,
+        created: 1,
+        product_ids: [expect.any(String)],
+      })
       expect((await historyOf(container, variantId)).filter(isOpen)).toEqual([
         expect.objectContaining({ amount: 80 }),
       ])
@@ -495,36 +331,12 @@ medusaIntegrationTestRunner({
     })
 
     describe("GET /store/omnibus/prices", () => {
-      /** Replaces the recorded history of a variant with the given base rows. */
-      async function seed(variantId: string, rows: Array<[number, Date, Date | null]>) {
-        const service = omnibus(container)
-        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
-        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
-        await service.createOmnibusPriceEntries(
-          rows.map(([amount, from, to]) => ({
-            variant_id: variantId,
-            product_id: existing[0]!.product_id,
-            region_id: null,
-            currency_code: "eur",
-            price_list_id: null,
-            source: "base" as const,
-            amount,
-            valid_from: from,
-            valid_to: to,
-          }))
-        )
-      }
-
-      function get(query: string, key: string | null = publishableKey) {
-        return api.get(`/store/omnibus/prices?${query}`, {
-          headers: key ? { "x-publishable-api-key": key } : {},
-        })
-      }
+      const get = shop.storePrices
 
       it("returns the full-window reference for the current step", async () => {
         const variantId = await createMug()
         const reduced = new Date(Date.now() - 2 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [100, new Date(reduced.getTime() - 60 * DAY), reduced],
           [80, reduced, null],
         ])
@@ -537,6 +349,11 @@ medusaIntegrationTestRunner({
               current_amount: 80,
               as_of: reduced.toISOString(),
               reference: { amount: 100, label: "full_window" },
+              catalog_amount: 80,
+              promotions: [],
+              is_reduction: true,
+              discount_percent: 20,
+              savings_amount: 20,
             },
           },
         })
@@ -546,13 +363,13 @@ medusaIntegrationTestRunner({
         const variantId = await createMug()
         const first = new Date(Date.now() - 10 * DAY)
         const second = new Date(Date.now() - 2 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [100, new Date(first.getTime() - 60 * DAY), first],
           [90, first, second],
           [80, second, null],
         ])
         const current = await get(`variant_ids=${variantId}&currency_code=eur`)
-        expect(current.data.prices[variantId]).toEqual({
+        expect(current.data.prices[variantId]).toMatchObject({
           current_amount: 80,
           as_of: second.toISOString(),
           reference: { amount: 90, label: "full_window" },
@@ -566,12 +383,12 @@ medusaIntegrationTestRunner({
       it("finds the reference of a price that has not changed for a long time", async () => {
         const variantId = await createMug()
         const raised = new Date(Date.now() - 300 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [120, new Date(raised.getTime() - 200 * DAY), raised],
           [100, raised, null],
         ])
         const response = await get(`variant_ids=${variantId}&currency_code=eur`)
-        expect(response.data.prices[variantId]).toEqual({
+        expect(response.data.prices[variantId]).toMatchObject({
           current_amount: 100,
           as_of: raised.toISOString(),
           reference: { amount: 120, label: "full_window" },
@@ -640,7 +457,7 @@ medusaIntegrationTestRunner({
       it("labels a history shorter than the window partial_window", async () => {
         const variantId = await createMug()
         const reduced = new Date(Date.now() - 3 * DAY)
-        await seed(variantId, [
+        await seedHistory(container, variantId, [
           [100, new Date(Date.now() - 10 * DAY), reduced],
           [80, reduced, null],
         ])
@@ -711,34 +528,6 @@ medusaIntegrationTestRunner({
     })
 
     describe("admin routes", () => {
-      type SeedRow = {
-        amount: number
-        from: Date
-        to: Date | null
-        source?: "base" | "sale"
-      }
-
-      /** Replaces the recorded EUR history of a variant with the given rows. */
-      async function seed(variantId: string, rows: SeedRow[]) {
-        const service = omnibus(container)
-        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
-        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
-        await service.createOmnibusPriceEntries(
-          rows.map((row) => ({
-            variant_id: variantId,
-            product_id: existing[0]!.product_id,
-            region_id: null,
-            currency_code: "eur",
-            price_list_id: row.source === "sale" ? "plist_seeded" : null,
-            source: row.source ?? "base",
-            amount: row.amount,
-            valid_from: row.from,
-            valid_to: row.to,
-          }))
-        )
-      }
-
-      const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
 
       it("GET /admin/omnibus/products/:id shows every variant per currency", async () => {
         const { productId, variantIds } = await createProduct({ sizes: ["S", "M"] })
@@ -787,14 +576,14 @@ medusaIntegrationTestRunner({
       it("GET /admin/omnibus/report lists sales whose regular price is above the reference", async () => {
         const inflated = await createMug()
         const honest = await createMug()
-        await seed(inflated, [
-          { amount: 100, from: daysAgo(60), to: daysAgo(5) },
-          { amount: 120, from: daysAgo(5), to: null },
-          { amount: 90, from: daysAgo(1), to: null, source: "sale" },
+        await seedHistory(container, inflated, [
+          [100, daysAgo(60), daysAgo(5)],
+          [120, daysAgo(5), null],
+          [90, daysAgo(1), null, "sale"],
         ])
-        await seed(honest, [
-          { amount: 100, from: daysAgo(60), to: null },
-          { amount: 90, from: daysAgo(1), to: null, source: "sale" },
+        await seedHistory(container, honest, [
+          [100, daysAgo(60), null],
+          [90, daysAgo(1), null, "sale"],
         ])
         const headers = await adminHeaders()
 
@@ -822,6 +611,15 @@ medusaIntegrationTestRunner({
           .catch(responseOf)
         expect(invalid.status).toBe(400)
       })
+    })
+
+
+    describe("promotions", () => {
+      promotionTests(suite, shop)
+    })
+
+    describe("configuration", () => {
+      configurationTests(suite, shop)
     })
   },
 })

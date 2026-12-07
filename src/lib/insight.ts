@@ -1,7 +1,7 @@
 import { covers } from "./interval"
 import { sameMoney } from "./money"
-import { omnibusFromTimeline, type ReadSettings, type VariantOmnibus } from "./read"
-import { amountOf, effectiveTimeline, type PriceSegment } from "./timeline"
+import { variantOmnibus, type ReadSettings, type VariantOmnibus, type VariantRows } from "./read"
+import { amountOf, effectiveTimeline, type PriceSegment, type PromotionPoint } from "./timeline"
 import type { HistoryPoint } from "./types"
 import { omnibusWindow } from "./window"
 
@@ -21,11 +21,12 @@ export type PriceStep = {
 
 export type VariantPriceInsight = VariantOmnibus & {
   /**
-   * Price in effect now without sale price lists: the override or base
-   * price. Medusa returns it as `original_amount`. Null when none applies.
+   * Price in effect now without sale price lists and promotions: the
+   * override or base price. Medusa returns it as `original_amount`. Null
+   * when none applies.
    */
   regular_amount: number | null
-  /** A sale price list sets a price below the regular price now. */
+  /** A sale price list or a promotion sets a price below the regular price now. */
   on_sale: boolean
   issue: PriceIssue | null
   /** Effective price steps from the start of the current step's window, oldest first. */
@@ -70,12 +71,12 @@ function stepsBetween(segments: readonly PriceSegment[], from: Date | null, now:
  * reads exactly that).
  */
 export function insightFromTimeline(
-  points: readonly HistoryPoint[],
-  segments: readonly PriceSegment[],
+  rows: VariantRows,
   currencyCode: string,
   settings: ReadSettings
 ): VariantPriceInsight {
-  const omnibus = omnibusFromTimeline(segments, settings)
+  const { points, segments } = rows
+  const omnibus = variantOmnibus({ ...rows, currencyCode, settings })
   const regular = regularAmount(points, settings.now)
   const onSale =
     omnibus.current_amount !== null &&
@@ -102,7 +103,13 @@ export function insightFromTimeline(
 export function insightFromHistory(
   points: readonly HistoryPoint[],
   currencyCode: string,
-  settings: ReadSettings
+  settings: ReadSettings,
+  promotions: readonly PromotionPoint[] = []
 ): VariantPriceInsight {
-  return insightFromTimeline(points, effectiveTimeline(points, currencyCode), currencyCode, settings)
+  const rows: VariantRows = {
+    points: [...points],
+    promotions: [...promotions],
+    segments: effectiveTimeline(points, currencyCode, promotions),
+  }
+  return insightFromTimeline(rows, currencyCode, settings)
 }

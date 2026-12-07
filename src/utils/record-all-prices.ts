@@ -13,7 +13,7 @@ export type RecordAllPricesResult = {
   /** Price lists synced, counted the same way. */
   price_lists: number
   /** History changes the syncs made. */
-  changes: HistorySyncResult
+  changes: Omit<HistorySyncResult, "product_ids">
   /** Batches that failed. The next full sync retries them. */
   failed_batches: number
 }
