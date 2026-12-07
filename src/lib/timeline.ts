@@ -1,6 +1,18 @@
 import { covers, endTime } from "./interval"
 import { sameMoney } from "./money"
+import { applyPromotions, type PromotionDiscount } from "./promotions"
 import type { HistoryPoint } from "./types"
+
+/**
+ * A recorded promotion discount on one product, half-open like a price row.
+ * `currency_code: null` applies in every currency (a percentage without a
+ * currency); otherwise only in that currency.
+ */
+export type PromotionPoint = PromotionDiscount & {
+  currency_code: string | null
+  valid_from: Date
+  valid_to: Date | null
+}
 
 /** A stretch of time with one effective unit price. `to: null` has no end. */
 export type PriceSegment = {
@@ -10,7 +22,7 @@ export type PriceSegment = {
 }
 
 /** Drops rows that never applied: an interval that ends at or before its start. */
-function appliedPoints(points: readonly HistoryPoint[]): HistoryPoint[] {
+function appliedPoints<T extends { valid_from: Date; valid_to: Date | null }>(points: readonly T[]): T[] {
   return points.filter((point) => endTime(point.valid_to) > point.valid_from.getTime())
 }
 
@@ -50,18 +62,25 @@ export function amountOf(active: readonly HistoryPoint[]): number | null {
  * same amount at the currency's precision merge, so a segment starts at the
  * moment its price began to apply. Time when no price applies is a gap.
  *
+ * `promotions` are discounts on top of the catalog price (see
+ * `applyPromotions`); their starts and ends are steps like a price change.
+ *
  * Sweeps the rows once in start order. The rows in effect at one moment are
  * at most one per history key, so this stays close to O(n log n).
  */
 export function effectiveTimeline(
   points: readonly HistoryPoint[],
-  currencyCode: string
+  currencyCode: string,
+  promotions: readonly PromotionPoint[] = []
 ): PriceSegment[] {
   const byStart = appliedPoints(points).sort(
     (left, right) => left.valid_from.getTime() - right.valid_from.getTime()
   )
+  const discounts = appliedPoints(promotions).filter(
+    (promotion) => promotion.currency_code === null || promotion.currency_code === currencyCode
+  )
   const instants = new Set<number>()
-  for (const point of byStart) {
+  for (const point of [...byStart, ...discounts]) {
     instants.add(point.valid_from.getTime())
     if (point.valid_to) instants.add(point.valid_to.getTime())
   }
@@ -76,8 +95,13 @@ export function effectiveTimeline(
       active.push(byStart[next]!)
       next += 1
     }
-    const amount = amountOf(active)
-    if (amount === null) return
+    const catalog = amountOf(active)
+    if (catalog === null) return
+    const amount = applyPromotions(
+      catalog,
+      discounts.filter((promotion) => covers(promotion.valid_from, promotion.valid_to, start)),
+      currencyCode
+    )
     const following = times[index + 1]
     const to = following === undefined ? null : new Date(following)
     const last = segments[segments.length - 1]
