@@ -302,6 +302,9 @@ export type PromotionKey = {
 }
 
 export type DesiredPromotionRow = PromotionKey & {
+  /** Kept so the rows of a deleted campaign can still be found. */
+  campaign_id: string | null
+  code: string | null
   currency_code: string | null
   type: PromotionDiscount["type"]
   value: number
@@ -343,6 +346,8 @@ export function desiredPromotionRows(args: {
     .map((product) => ({
       promotion_id: promotion.id,
       product_id: product.id,
+      campaign_id: promotion.campaign?.id ?? null,
+      code: promotion.code,
       currency_code: verdict.currency_code,
       type: verdict.discount.type,
       value: verdict.discount.value,

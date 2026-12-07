@@ -118,6 +118,8 @@ describe("desiredPromotionRows", () => {
       {
         promotion_id: "promo_1",
         product_id: "prod_a",
+        campaign_id: "camp_1",
+        code: "BW20",
         currency_code: null,
         type: "percentage",
         value: 20,
@@ -159,6 +161,8 @@ describe("planPromotionScopes", () => {
   const wanted = {
     promotion_id: "promo_1",
     product_id: "prod_a",
+    campaign_id: null,
+    code: "BW20",
     currency_code: null,
     type: "percentage" as const,
     value: 20,
