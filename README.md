@@ -1,12 +1,6 @@
-<div align="center">
-
-<img src="https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/banner.png" alt="medusa-plugin-omnibus: the lowest price from the 30 days before a reduction, for Medusa v2" width="100%">
+[![medusa-plugin-omnibus: the lowest price from the 30 days before a reduction, for Medusa v2](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/banner.png)](https://www.npmjs.com/package/medusa-plugin-omnibus)
 
 # medusa-plugin-omnibus
-
-EU Omnibus Directive price history for [Medusa v2](https://medusajs.com).
-Records every price change of every variant and serves the lowest price from
-the 30 days before a reduction, ready to show next to a reduced price.
 
 [![npm version](https://img.shields.io/npm/v/medusa-plugin-omnibus.svg)](https://www.npmjs.com/package/medusa-plugin-omnibus)
 [![CI](https://github.com/traczoskar/medusa-plugin-omnibus/actions/workflows/ci.yml/badge.svg)](https://github.com/traczoskar/medusa-plugin-omnibus/actions/workflows/ci.yml)
@@ -14,9 +8,19 @@ the 30 days before a reduction, ready to show next to a reduced price.
 [![Medusa](https://img.shields.io/badge/medusa-%3E%3D2.23-7c3aed.svg)](https://medusajs.com)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.22-339933.svg)](https://nodejs.org)
 
-[Installation](#installation) | [Configuration](#configuration) | [Showing the reference price](#showing-the-reference-price) | [How it is computed](#how-the-reference-price-is-computed) | [FAQ](#faq)
+Show the lowest price from the 30 days before a reduction next to every
+reduced price, as the EU Omnibus Directive requires. The plugin records
+each price change in your [Medusa v2](https://medusajs.com) store and
+returns that reference price through one store route.
 
-</div>
+**At a glance**
+
+- **You get:** the reference price of each variant, labelled
+  `full_window` or `partial_window`.
+- **Your storefront calls:** `GET /store/omnibus/prices`.
+- **Setup:** install the package, add it to `plugins`, run
+  `npx medusa db:migrate`. See [Installation](#installation).
+- **Your prices:** read only. The plugin never writes to the Pricing module.
 
 > [!WARNING]
 > **Not tested in production yet.** The plugin is covered by unit,

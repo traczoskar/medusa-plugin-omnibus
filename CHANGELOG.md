@@ -9,7 +9,8 @@ version may change the public API.
 
 ### Changed
 
-- README: a banner and a centered header with quick links. No code changes.
+- README: a banner, a short introduction and an "At a glance" summary.
+  No code changes.
 
 ## [0.1.1] - 2026-12-07
 
