@@ -19,7 +19,7 @@ import {
 } from "../../lib/scopes"
 import type { HistoryPoint } from "../../lib/types"
 import OmnibusPriceEntry from "./models/omnibus-price-entry"
-import { LOCK_SQL, NOW_SQL, OPEN_SCOPES_SQL } from "./sql"
+import { CURRENCY_CODES_SQL, LOCK_SQL, NOW_SQL, OPEN_SCOPES_SQL } from "./sql"
 
 type PriceEntry = InferEntityType<typeof OmnibusPriceEntry>
 
@@ -72,10 +72,11 @@ function toStoredRow(entry: PriceEntry): StoredRow {
 /**
  * The history table and its writer.
  *
- * Use `listHistory`, `listRecordedVariantIds` and `syncHistory`. The CRUD
- * methods that `MedusaService` generates for `OmnibusPriceEntry` skip the
- * locks and the planner, so they can break the history; they exist because
- * Medusa generates them, and are not part of the plugin's API.
+ * Use `listHistory`, `listCurrencyCodes`, `listSaleVariantIds`,
+ * `listRecordedVariantIds` and `syncHistory`. The CRUD methods that
+ * `MedusaService` generates for `OmnibusPriceEntry` skip the locks and the
+ * planner, so they can break the history; they exist because Medusa
+ * generates them, and are not part of the plugin's API.
  */
 class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
   protected readonly options_: ResolvedOmnibusOptions
@@ -146,6 +147,60 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
       sharedContext
     )
     return [...new Set(entries.map((entry) => entry.variant_id))].sort()
+  }
+
+  /**
+   * Currencies with a recorded price of the whole currency (not a region
+   * price) for any of the variants, sorted.
+   */
+  @InjectManager()
+  async listCurrencyCodes(
+    variantIds: string[],
+    @MedusaContext() sharedContext: Context = {}
+  ): Promise<string[]> {
+    const ids = [...new Set(variantIds.filter(Boolean))]
+    if (ids.length === 0) return []
+    const manager = sharedContext.manager as SqlEntityManager
+    const rows = await manager.execute<Array<{ currency_code: string }>>(
+      CURRENCY_CODES_SQL,
+      [ids],
+      "all"
+    )
+    return rows.map((row) => row.currency_code)
+  }
+
+  /**
+   * Variants with a sale price list price of the whole currency in effect
+   * now, per currency, each list sorted. Optionally for one currency only.
+   */
+  @InjectManager()
+  async listSaleVariantIds(
+    currencyCode?: string | null,
+    @MedusaContext() sharedContext: Context = {}
+  ): Promise<Record<string, string[]>> {
+    const now = await this.currentTime(sharedContext.manager as SqlEntityManager)
+    const entries = await this.omnibusPriceEntryService_.list(
+      {
+        source: "sale",
+        region_id: null,
+        ...(currencyCode ? { currency_code: currencyCode.toLowerCase() } : {}),
+        valid_from: { $lte: now },
+        $or: [{ valid_to: null }, { valid_to: { $gt: now } }],
+      },
+      { take: null, select: ["variant_id", "currency_code"] },
+      sharedContext
+    )
+    const byCurrency = new Map<string, Set<string>>()
+    for (const entry of entries) {
+      const ids = byCurrency.get(entry.currency_code) ?? new Set<string>()
+      ids.add(entry.variant_id)
+      byCurrency.set(entry.currency_code, ids)
+    }
+    return Object.fromEntries(
+      [...byCurrency.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([code, ids]) => [code, [...ids].sort()])
+    )
   }
 
   /**

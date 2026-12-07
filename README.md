@@ -18,6 +18,9 @@ returns that reference price through one store route.
 - **You get:** the reference price of each variant, labelled
   `full_window` or `partial_window`.
 - **Your storefront calls:** `GET /store/omnibus/prices`.
+- **In the admin:** the price history of each product and a report of
+  sales whose crossed-out price is above the reference. See
+  [Admin](#admin).
 - **Setup:** install the package, add it to `plugins`, run
   `npx medusa db:migrate`. See [Installation](#installation).
 - **Your prices:** read only. The plugin never writes to the Pricing module.
@@ -41,6 +44,7 @@ returns that reference price through one store route.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Showing the reference price](#showing-the-reference-price)
+- [Admin](#admin)
 - [How the reference price is computed](#how-the-reference-price-is-computed)
 - [Legal background](#legal-background)
 - [Recording prices yourself](#recording-prices-yourself)
@@ -79,6 +83,11 @@ This plugin keeps the history and computes the reference price for you.
 - Skips prices that are not public: price lists with rules (customer
   groups, sales channels), prices with rules other than a region, and
   quantity tiers.
+- Shows the price history, the reference and the sale status of every
+  variant on the product page of the admin.
+- Reports every sale whose regular price, the one storefronts usually cross
+  out, is above the reference, so a discount shown against it would
+  overstate the reduction.
 - Never writes to the Pricing module. It only reads your prices.
 - Ships TypeScript declarations.
 
@@ -126,6 +135,13 @@ The exact rules, scenarios and invariants are in [SPEC.md](./SPEC.md).
    a while. Batches that fail are logged and recorded by the next
    [full sync](#repairing-the-history).
 
+   In a new project whose own migration scripts create the products (the
+   `create-medusa-app` starter seeds its demo store this way), the
+   plugin's script can run before the seed. Subscribers do not run during
+   `db:migrate`, so those prices are not recorded yet. Call
+   `POST /admin/omnibus/reconcile` once after the seed, or wait for the
+   daily full sync.
+
 The history starts on the day you install the plugin. For the first 30
 days, references are labelled `partial_window`.
 
@@ -139,6 +155,7 @@ days, references are labelled `partial_window`.
 | `priceListTypes` | `("sale" \| "override")[]` | both | Price list types that count as public prices. |
 | `maxConcurrentSyncs` | `number` | no limit | Syncs that may wait for or hold locks at once in one process. Set it to `2` with the Postgres locking provider. |
 | `reconcile` | `boolean` | `true` | Run the daily [full sync](#repairing-the-history). |
+| `admin` | `boolean` | `true` | Show the plugin's views in the admin. See [Admin](#admin). |
 
 ## Showing the reference price
 
@@ -241,6 +258,52 @@ export function OmnibusNote({
 Medusa v2 stores amounts in the main unit (`100` is 100.00 EUR), so they
 format as they are. Write the wording your country's rules and your shop's
 language call for.
+
+## Admin
+
+The plugin adds two things to the Medusa admin. Both read the recorded
+history of the prices of the whole currency; region prices are left out.
+
+**Omnibus prices on the product page.** A section below the product
+details lists each variant per currency:
+
+- the price now and the regular price (the override or base price, which
+  Medusa returns as `original_amount`);
+- the lowest price of the window, marked when the history is shorter than
+  the window;
+- the status: regular price, on sale, or "Check reduction" when the regular
+  price is above the reference;
+- a **History** drawer with the price steps since the start of the window
+  of the current price.
+
+![Omnibus prices on the product page](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-product-prices.png)
+
+**Omnibus report.** A page in the admin sidebar lists every variant on sale
+now whose regular price is above the reference, with the amount the
+crossed-out price overstates the reduction by. It happens when a price went
+up shortly before a sale, or when a sale is resumed within the window of an
+earlier one. Show the reference price next to the sale, or compute the
+discount from it instead of from the regular price. The page can also start
+a [full sync](#repairing-the-history).
+
+![Omnibus report in the admin](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-report.png)
+
+Both use admin routes you can call yourself:
+
+| Route | Returns |
+|---|---|
+| `GET /admin/omnibus/products/:id` | `{ product_id, window_days, variants: [{ id, title, sku, prices }] }`. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
+| `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many sale prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
+
+`issue` is `"regular_above_reference"` or null. The report reads each
+variant on sale in batches of 200, and only as much history as its window
+needs.
+
+To hide the views, set `admin: false`. The section on the product page
+disappears and the report page says the views are turned off; the
+"Omnibus" link stays in the sidebar, because Medusa adds admin pages when
+it builds the admin, before it reads plugin options. Both routes above then
+answer `404`. The store route and the price history are not affected.
 
 ## How the reference price is computed
 
@@ -352,6 +415,8 @@ const history = await omnibus.listHistory({ variant_ids: ["variant_123"], curren
 | Method | Description |
 |---|---|
 | `listHistory({ variant_ids, currency_code, region_id?, since? })` | Recorded rows per variant, oldest first. `region_id` adds the rows of that region; `since` keeps only rows that end at or after it, or never end. |
+| `listCurrencyCodes(variant_ids)` | Currencies with a recorded price of the whole currency for any of the variants. |
+| `listSaleVariantIds(currency_code?)` | Variants with a sale price of the whole currency in effect now, per currency. |
 | `listRecordedVariantIds(product_ids)` | Variants of those products with a price in effect now or later. |
 | `listOpenHistoryIds()` | `{ variant_ids, price_list_ids }` with a price in effect now or later. |
 | `getOptions()` | The options with defaults applied. |
@@ -425,6 +490,13 @@ market for less than the window.
 The plugin does not know them. History starts on the first
 `npx medusa db:migrate` after installation, and references are
 `partial_window` until it covers a whole window.
+
+**I paused a sale and resumed it. Why is the reference now the sale price?**
+The sale price is a price customers paid within the window, so it counts
+like any other. If you resume the same sale within 30 days, the reference
+equals the sale price, and the price is no longer a reduction against it.
+Keep a sale running instead of pausing it, or wait until the earlier sale
+leaves the window.
 
 **Are customer group, sales channel and quantity prices recorded?**
 No. They are not prices every customer sees, so they do not count.
