@@ -180,6 +180,23 @@ medusaIntegrationTestRunner({
       return lists[0]!.id
     }
 
+    /** Headers of a signed-in admin user. */
+    async function adminHeaders() {
+      const user = await container
+        .resolve<IUserModuleService>(Modules.USER)
+        .createUsers({ email: `admin-${Date.now()}@example.com` })
+      const token = generateJwtToken(
+        {
+          actor_id: user.id,
+          actor_type: "user",
+          auth_identity_id: "authid_test",
+          app_metadata: { user_id: user.id },
+        },
+        { secret: "integration-tests", expiresIn: "1h" }
+      )
+      return { authorization: `Bearer ${token}` }
+    }
+
     beforeEach(async () => {
       container = getContainer()
       const { result: channels } = await createSalesChannelsWorkflow(container).run({
@@ -462,22 +479,10 @@ medusaIntegrationTestRunner({
         const anonymous = await api.post("/admin/omnibus/reconcile", {}).catch(responseOf)
         expect(anonymous.status).toBe(401)
 
-        const user = await container
-          .resolve<IUserModuleService>(Modules.USER)
-          .createUsers({ email: "admin@example.com" })
-        const token = generateJwtToken(
-          {
-            actor_id: user.id,
-            actor_type: "user",
-            auth_identity_id: "authid_test",
-            app_metadata: { user_id: user.id },
-          },
-          { secret: "integration-tests", expiresIn: "1h" }
-        )
         const response = await api.post(
           "/admin/omnibus/reconcile",
           {},
-          { headers: { authorization: `Bearer ${token}` } }
+          { headers: await adminHeaders() }
         )
         expect(response.status).toBe(202)
         expect(["started", "already_running"]).toContain(response.data.status)
@@ -702,6 +707,120 @@ medusaIntegrationTestRunner({
       it("requires a publishable API key", async () => {
         const response = await get("variant_ids=a&currency_code=eur", null).catch(responseOf)
         expect(response.status).toBe(400)
+      })
+    })
+
+    describe("admin routes", () => {
+      type SeedRow = {
+        amount: number
+        from: Date
+        to: Date | null
+        source?: "base" | "sale"
+      }
+
+      /** Replaces the recorded EUR history of a variant with the given rows. */
+      async function seed(variantId: string, rows: SeedRow[]) {
+        const service = omnibus(container)
+        const existing = await service.listOmnibusPriceEntries({ variant_id: variantId })
+        await service.softDeleteOmnibusPriceEntries(existing.map((row) => row.id))
+        await service.createOmnibusPriceEntries(
+          rows.map((row) => ({
+            variant_id: variantId,
+            product_id: existing[0]!.product_id,
+            region_id: null,
+            currency_code: "eur",
+            price_list_id: row.source === "sale" ? "plist_seeded" : null,
+            source: row.source ?? "base",
+            amount: row.amount,
+            valid_from: row.from,
+            valid_to: row.to,
+          }))
+        )
+      }
+
+      const daysAgo = (days: number) => new Date(Date.now() - days * DAY)
+
+      it("GET /admin/omnibus/products/:id shows every variant per currency", async () => {
+        const { productId, variantIds } = await createProduct({ sizes: ["S", "M"] })
+        const [small, medium] = variantIds as [string, string]
+        await createSaleList([{ variant_id: small, amount: 80 }])
+        await waitFor(
+          () => historyOf(container, small),
+          (rows) => rows.some((row) => isOpen(row) && row.source === "sale")
+        )
+        await settle()
+
+        const anonymous = await api.get(`/admin/omnibus/products/${productId}`).catch(responseOf)
+        expect(anonymous.status).toBe(401)
+        const headers = await adminHeaders()
+        const missing = await api
+          .get("/admin/omnibus/products/prod_missing", { headers })
+          .catch(responseOf)
+        expect(missing.status).toBe(404)
+
+        const response = await api.get(`/admin/omnibus/products/${productId}`, { headers })
+        expect(response.status).toBe(200)
+        expect(response.data.window_days).toBe(30)
+        const byId = Object.fromEntries(
+          response.data.variants.map((variant: { id: string }) => [variant.id, variant])
+        )
+        // The test app tracks EUR only.
+        expect(byId[small].prices.map((price: { currency_code: string }) => price.currency_code)).toEqual([
+          "eur",
+        ])
+        expect(byId[small].prices[0]).toMatchObject({
+          current_amount: 80,
+          regular_amount: 100,
+          on_sale: true,
+          reference: { amount: 100, label: "partial_window" },
+          issue: null,
+        })
+        expect(byId[medium].prices[0]).toMatchObject({
+          current_amount: 100,
+          regular_amount: 100,
+          on_sale: false,
+          issue: null,
+        })
+        expect(byId[small].prices[0].steps.at(-1)).toMatchObject({ amount: 80, to: null })
+      })
+
+      it("GET /admin/omnibus/report lists sales whose regular price is above the reference", async () => {
+        const inflated = await createMug()
+        const honest = await createMug()
+        await seed(inflated, [
+          { amount: 100, from: daysAgo(60), to: daysAgo(5) },
+          { amount: 120, from: daysAgo(5), to: null },
+          { amount: 90, from: daysAgo(1), to: null, source: "sale" },
+        ])
+        await seed(honest, [
+          { amount: 100, from: daysAgo(60), to: null },
+          { amount: 90, from: daysAgo(1), to: null, source: "sale" },
+        ])
+        const headers = await adminHeaders()
+
+        const anonymous = await api.get("/admin/omnibus/report").catch(responseOf)
+        expect(anonymous.status).toBe(401)
+
+        const response = await api.get("/admin/omnibus/report", { headers })
+        expect(response.status).toBe(200)
+        expect(response.data.checked).toBe(2)
+        expect(response.data.issues).toEqual([
+          expect.objectContaining({
+            variant_id: inflated,
+            currency_code: "eur",
+            current_amount: 90,
+            regular_amount: 120,
+            reference: { amount: 100, label: "full_window" },
+            product_title: expect.stringContaining("Ceramic mug"),
+          }),
+        ])
+
+        const usd = await api.get("/admin/omnibus/report?currency_code=USD", { headers })
+        expect(usd.data).toEqual({ checked: 0, issues: [] })
+        const invalid = await api
+          .get("/admin/omnibus/report?currency_code=euro", { headers })
+          .catch(responseOf)
+        expect(invalid.status).toBe(400)
       })
     })
   },

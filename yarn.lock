@@ -2488,6 +2488,16 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@medusajs/admin-sdk@npm:2.23.2":
+  version: 2.23.2
+  resolution: "@medusajs/admin-sdk@npm:2.23.2"
+  dependencies:
+    "@medusajs/admin-shared": "npm:2.23.2"
+    zod: "npm:4.6.7"
+  checksum: 10c0/5b0dbf8751276071568489d077b3bce4db8e907ca2cbb6223130bf7bdd7ac5f3d8c655dabad1d7570e373635550f2b8788810ae9a09161359103e679eb7de764
+  languageName: node
+  linkType: hard
+
 "@medusajs/admin-shared@npm:2.23.2":
   version: 2.23.2
   resolution: "@medusajs/admin-shared@npm:2.23.2"
@@ -6812,6 +6822,24 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@types/react-dom@npm:^19":
+  version: 19.3.0
+  resolution: "@types/react-dom@npm:19.3.0"
+  peerDependencies:
+    "@types/react": ^19.3.0
+  checksum: 10c0/ce0066d28b62bc6afdd17ca84756b8fbe0f6ffc0c8b1e60739abc30e81510da2edbc1007e6ab3d974d30f5a8c25bb0f7de8d7ce09736c909fe84c0f9aed0b946
+  languageName: node
+  linkType: hard
+
+"@types/react@npm:^19":
+  version: 19.3.3
+  resolution: "@types/react@npm:19.3.3"
+  dependencies:
+    csstype: "npm:^3.2.2"
+  checksum: 10c0/b435951e715578f769df747431bcdd95e07b93238008365622b76d46e3ec76235c869d3007b2ea9063c30f05c35dc3baa2d9833bf09c3faf1e548f0e028f79ec
+  languageName: node
+  linkType: hard
+
 "@types/send@npm:*":
   version: 1.2.1
   resolution: "@types/send@npm:1.2.1"
@@ -8349,6 +8377,13 @@ __metadata:
     shebang-command: "npm:^2.0.0"
     which: "npm:^2.0.1"
   checksum: 10c0/cecdc14aceff68436dd7472d0a64dc26c7e60bdd976089380c0ec2fccb8fe6ac31a9c4832f573f28b4b6e4c8c091baae8ea93ce4254ad26934b590cad26680d1
+  languageName: node
+  linkType: hard
+
+"csstype@npm:^3.2.2":
+  version: 3.2.4
+  resolution: "csstype@npm:3.2.4"
+  checksum: 10c0/29568f520e1e47b2e6e88e2cffe3b5369f08c1245c73e69595623cafb38816bd353387e0d665ce4330cfe2c9244f2a4671abe761cbd0b535bc27fab12b6b8a25
   languageName: node
   linkType: hard
 
@@ -11496,25 +11531,37 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "medusa-plugin-omnibus@workspace:."
   dependencies:
+    "@medusajs/admin-sdk": "npm:2.23.2"
     "@medusajs/cli": "npm:2.23.2"
     "@medusajs/eslint-plugin": "npm:2.23.2"
     "@medusajs/framework": "npm:2.23.2"
+    "@medusajs/icons": "npm:2.23.2"
+    "@medusajs/js-sdk": "npm:2.23.2"
     "@medusajs/medusa": "npm:2.23.2"
     "@medusajs/test-utils": "npm:2.23.2"
+    "@medusajs/ui": "npm:4.3.2"
     "@swc/core": "npm:^1.7.28"
     "@swc/jest": "npm:^0.2.39"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^22.0.0"
+    "@types/react": "npm:^19"
+    "@types/react-dom": "npm:^19"
     eslint: "npm:^9.0.0"
     fast-check: "npm:^4.11.0"
     jest: "npm:^30.5.2"
     jiti: "npm:^2.0.0"
+    react: "npm:^19"
+    react-dom: "npm:^19"
     ts-node: "npm:^10.9.2"
     typescript: "npm:^5.6.2"
     yalc: "npm:^1.0.0-pre.53"
   peerDependencies:
+    "@medusajs/admin-sdk": ^2.23.0
     "@medusajs/framework": ^2.23.0
+    "@medusajs/icons": ^2.23.0
+    "@medusajs/js-sdk": ^2.23.0
     "@medusajs/medusa": ^2.23.0
+    "@medusajs/ui": ^4.0.0
   languageName: unknown
   linkType: soft
 
@@ -12930,7 +12977,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-dom@npm:^19.3.1":
+"react-dom@npm:^19, react-dom@npm:^19.3.1":
   version: 19.3.1
   resolution: "react-dom@npm:19.3.1"
   dependencies:
@@ -13102,7 +13149,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react@npm:^19.3.1":
+"react@npm:^19, react@npm:^19.3.1":
   version: 19.3.1
   resolution: "react@npm:19.3.1"
   checksum: 10c0/f0ed036d1223562c09c8347858ca712733ea6e27a30db709ee9c3f3f176d3e9e767afce735d59956addf3d030102e256bba82dea635fc1bdb0e01107e98fef10

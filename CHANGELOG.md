@@ -5,12 +5,27 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/). Until 1.0.0, a minor
 version may change the public API.
 
-## [0.1.3] - 2026-12-07
+## [0.2.0] - 2026-12-07
+
+### Added
+
+- Admin widget on the product page: each variant per currency with the
+  price now, the regular price, the reference, the sale status and the
+  price steps of the window.
+- Admin page "Omnibus": a report of sales whose regular price is above the
+  reference, and a button that starts a full sync. It has its own sidebar
+  icon, and the plugin has a logo in `docs/logo.svg`.
+- Admin routes `GET /admin/omnibus/products/:id` and
+  `GET /admin/omnibus/report`.
+- Module methods `listCurrencyCodes` and `listSaleVariantIds`.
+- Peer dependencies `@medusajs/admin-sdk`, `@medusajs/ui`,
+  `@medusajs/icons` and `@medusajs/js-sdk`, which every Medusa app with the
+  admin already has.
 
 ### Changed
 
 - README: what to do when the app seeds products in its own migration
-  scripts, and a FAQ entry on pausing and resuming a sale. No code changes.
+  scripts, and a FAQ entry on pausing and resuming a sale.
 
 ## [0.1.2] - 2026-12-07
 
@@ -57,7 +72,7 @@ First release.
   `maxConcurrentSyncs` and `reconcile`.
 - TypeScript declarations.
 
-[0.1.3]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.2...v0.1.3
+[0.2.0]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/traczoskar/medusa-plugin-omnibus/releases/tag/v0.1.0
