@@ -5,3 +5,9 @@
  */
 export const LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended(name, 0)) AS locked
 FROM unnest(ARRAY[?]::text[]) AS name`
+
+/**
+ * The database clock. Every process that writes the history agrees on it,
+ * and a sync that waited for a lock reads it after the previous one wrote.
+ */
+export const NOW_SQL = "SELECT clock_timestamp() AS now"

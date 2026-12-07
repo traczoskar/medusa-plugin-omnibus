@@ -406,7 +406,7 @@ medusaIntegrationTestRunner({
         })
       })
 
-      it("labels a history shorter than the window since_first_record", async () => {
+      it("labels a history shorter than the window partial_window", async () => {
         const variantId = await createMug()
         const reduced = new Date(Date.now() - 3 * DAY)
         await seed(variantId, [
@@ -416,7 +416,7 @@ medusaIntegrationTestRunner({
         const response = await get(`variant_ids=${variantId}&currency_code=eur`)
         expect(response.data.prices[variantId].reference).toEqual({
           amount: 100,
-          label: "since_first_record",
+          label: "partial_window",
         })
       })
 

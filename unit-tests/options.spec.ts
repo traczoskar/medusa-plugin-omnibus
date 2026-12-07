@@ -7,7 +7,6 @@ describe("resolveOptions", () => {
       timeZone: "Europe/Berlin",
       windowDays: 30,
       priceListTypes: ["sale", "override"],
-      reconcile: true,
     })
   })
 
@@ -23,14 +22,12 @@ describe("resolveOptions", () => {
         timeZone: "Europe/Berlin",
         windowDays: 60,
         priceListTypes: ["sale"],
-        reconcile: false,
       })
     ).toEqual({
       currencies: ["eur", "pln"],
       timeZone: "Europe/Berlin",
       windowDays: 60,
       priceListTypes: ["sale"],
-      reconcile: false,
     })
   })
 
@@ -46,13 +43,12 @@ describe("resolveOptions", () => {
         timeZone: "Mars/Olympus",
         windowDays: 14,
         priceListTypes: ["clearance"],
-        reconcile: "yes",
       })
     } catch (caught) {
       error = caught
     }
     expect(error).toBeInstanceOf(OmnibusOptionsError)
-    expect((error as OmnibusOptionsError).problems).toHaveLength(5)
+    expect((error as OmnibusOptionsError).problems).toHaveLength(4)
   })
 
   it("rejects a window shorter than 30 days", () => {

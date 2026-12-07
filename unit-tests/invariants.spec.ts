@@ -1,11 +1,12 @@
 import fc from "fast-check"
 
 import { planKey, type HistoryChanges } from "../src/lib/plan"
+import { omnibusFromTimeline, readOmnibus } from "../src/lib/read"
 import type { DesiredRow, StoredRow } from "../src/lib/scopes"
-import { effectiveAmount, effectiveTimeline, segmentAt } from "../src/lib/timeline"
+import { effectiveTimeline, segmentAt } from "../src/lib/timeline"
 import type { HistoryPoint, HistorySource } from "../src/lib/types"
-import { omnibusWindow, resolveOmnibusReference } from "../src/lib/window"
-import { WARSAW } from "./helpers"
+import { omnibusWindow } from "../src/lib/window"
+import { WARSAW, effectiveAmount, resolveOmnibusReference } from "./helpers"
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
@@ -248,6 +249,44 @@ describe("reference invariants", () => {
         }
       ),
       { numRuns: 1000 }
+    )
+  })
+})
+
+describe("read invariants", () => {
+  it("N7: reading the recent history first gives the result of the whole history", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(entryArb, { maxLength: 12 }),
+        fc.constantFrom("Europe/Warsaw", "UTC", "America/Santiago"),
+        fc.integer({ min: 0, max: 200 * 24 }),
+        fc.option(fc.integer({ min: -90 * 24, max: 72 }), { nil: null }),
+        fc.constantFrom(null, "reg_1"),
+        async (entries, timeZone, nowOffsetH, asOfOffsetH, region) => {
+          const now = T0 + nowOffsetH * HOUR
+          const settings = {
+            timeZone,
+            windowDays: 30,
+            now: new Date(now),
+            asOf: asOfOffsetH === null ? null : new Date(now + asOfOffsetH * HOUR),
+          }
+          const visible = entries.filter(
+            (entry) => entry.region_id === null || entry.region_id === region
+          )
+          const result = await readOmnibus({
+            ...settings,
+            variantIds: ["v1"],
+            currencyCode: "eur",
+            load: async (_ids, since) => ({
+              v1: visible.filter(
+                (entry) => since === null || end(entry) >= since.getTime()
+              ),
+            }),
+          })
+          expect(result.v1).toEqual(omnibusFromTimeline(effectiveTimeline(visible, "eur"), settings))
+        }
+      ),
+      { numRuns: 2000 }
     )
   })
 })

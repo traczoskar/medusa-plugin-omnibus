@@ -1,5 +1,5 @@
-import { toDate } from "../../lib/calendar"
 import { toAmount } from "../../lib/money"
+import { toCount, toDate } from "../../lib/parse"
 import type { CatalogPrice, CatalogPriceList, CatalogVariant, PriceSetOwner } from "../../lib/prices"
 import type { Query } from "../../utils/query"
 
@@ -10,6 +10,8 @@ import type { Query } from "../../utils/query"
  */
 
 const CHUNK = 500
+
+const PRICE_LIST_FIELDS = ["id", "type", "status", "starts_at", "ends_at", "rules_count"]
 
 const PRICE_FIELDS = [
   "amount",
@@ -34,12 +36,6 @@ function asRecord(value: unknown): UnknownRecord | null {
 function readString(record: UnknownRecord | null, key: string): string | null {
   const value = record?.[key]
   return typeof value === "string" && value.length > 0 ? value : null
-}
-
-/** A non-negative integer, such as a count of rules. */
-function toCount(value: unknown): number | null {
-  const count = toAmount(value)
-  return count !== null && Number.isInteger(count) && count >= 0 ? count : null
 }
 
 /** The region of a price whose only rule is `region_id = <id>`. */
@@ -67,13 +63,21 @@ function toCatalogPrice(value: unknown): CatalogPrice | null {
   const currencyCode = readString(record, "currency_code")
   const priceSetId = readString(record, "price_set_id")
   const rulesCount = toCount(record.rules_count)
-  if (amount === null || !currencyCode || !priceSetId || rulesCount === null) {
+  const hasMinQuantity = record.min_quantity !== null && record.min_quantity !== undefined
+  const minQuantity = hasMinQuantity ? toAmount(record.min_quantity) : null
+  if (
+    amount === null ||
+    !currencyCode ||
+    !priceSetId ||
+    rulesCount === null ||
+    (hasMinQuantity && minQuantity === null)
+  ) {
     return null
   }
   return {
     amount,
     currency_code: currencyCode.toLowerCase(),
-    min_quantity: toAmount(record.min_quantity),
+    min_quantity: minQuantity,
     price_list_id: readString(record, "price_list_id"),
     price_set_id: priceSetId,
     rules_count: rulesCount,
@@ -128,12 +132,12 @@ export async function loadVariantStates(
   query: Query,
   filter: { variantIds: readonly string[]; productIds: readonly string[] }
 ): Promise<{ live: string[]; removed: string[] }> {
-  const deletedAt = new Map<string, boolean>()
+  const isDeleted = new Map<string, boolean>()
   const collect = (data: unknown[]) => {
     for (const entry of data) {
       const record = asRecord(entry)
       const id = readString(record, "id")
-      if (id) deletedAt.set(id, Boolean(record?.deleted_at))
+      if (id) isDeleted.set(id, Boolean(record?.deleted_at))
     }
   }
   for (const ids of chunks(filter.variantIds)) {
@@ -155,8 +159,8 @@ export async function loadVariantStates(
     collect(data)
   }
   const live: string[] = []
-  const removed = filter.variantIds.filter((id) => !deletedAt.has(id))
-  for (const [id, deleted] of deletedAt) (deleted ? removed : live).push(id)
+  const removed = filter.variantIds.filter((id) => !isDeleted.has(id))
+  for (const [id, deleted] of isDeleted) (deleted ? removed : live).push(id)
   return { live: live.sort(), removed: [...new Set(removed)].sort() }
 }
 
@@ -185,32 +189,84 @@ export async function loadVariants(
   return variants
 }
 
-/** Price lists with all their prices. Deleted and unknown ids are absent. */
+/** A price list to read: all of its prices, or only those of some price sets. */
+export type PriceListRead = {
+  price_list_id: string
+  price_set_ids: readonly string[] | null
+}
+
+/**
+ * Price lists with the prices asked for. A list read for some price sets
+ * loads only their prices, so one changed price never loads a whole list.
+ * Deleted and unknown ids are absent.
+ */
 export async function loadPriceLists(
   query: Query,
-  priceListIds: readonly string[]
+  reads: readonly PriceListRead[]
 ): Promise<Map<string, CatalogPriceList>> {
   const lists = new Map<string, CatalogPriceList>()
-  for (const ids of chunks(priceListIds)) {
-    const { data } = await query.graph({
-      entity: "price_list",
-      fields: [
-        "id",
-        "type",
-        "status",
-        "starts_at",
-        "ends_at",
-        "rules_count",
-        ...PRICE_FIELDS.map((field) => `prices.${field}`),
-      ],
-      filters: { id: ids },
-    })
+  const collect = (data: unknown[]) => {
     for (const entry of data) {
       const list = toCatalogPriceList(entry)
       if (list) lists.set(list.id, list)
     }
   }
+  const whole = reads.flatMap((read) => (read.price_set_ids === null ? [read.price_list_id] : []))
+  for (const ids of chunks(whole)) {
+    const { data } = await query.graph({
+      entity: "price_list",
+      fields: [...PRICE_LIST_FIELDS, ...PRICE_FIELDS.map((field) => `prices.${field}`)],
+      filters: { id: ids },
+    })
+    collect(data)
+  }
+
+  const partial = reads.flatMap((read) =>
+    read.price_set_ids === null ? [] : [{ ...read, price_set_ids: read.price_set_ids }]
+  )
+  for (const ids of chunks(partial.map((read) => read.price_list_id))) {
+    const { data } = await query.graph({
+      entity: "price_list",
+      fields: PRICE_LIST_FIELDS,
+      filters: { id: ids },
+    })
+    collect(data)
+  }
+  for (const read of partial) {
+    const list = lists.get(read.price_list_id)
+    if (!list) continue
+    for (const ids of chunks(read.price_set_ids)) {
+      const { data } = await query.graph({
+        entity: "price",
+        fields: PRICE_FIELDS,
+        filters: { price_list_id: read.price_list_id, price_set_id: ids },
+      })
+      list.prices.push(...toCatalogPrices(data))
+    }
+  }
   return lists
+}
+
+/** The price set of each live variant that has one. */
+export async function loadVariantPriceSets(
+  query: Query,
+  variantIds: readonly string[]
+): Promise<Map<string, string>> {
+  const priceSetByVariant = new Map<string, string>()
+  for (const ids of chunks(variantIds)) {
+    const { data } = await query.graph({
+      entity: "product_variant_price_set",
+      fields: ["variant_id", "price_set_id"],
+      filters: { variant_id: ids },
+    })
+    for (const entry of data) {
+      const record = asRecord(entry)
+      const variantId = readString(record, "variant_id")
+      const priceSetId = readString(record, "price_set_id")
+      if (variantId && priceSetId) priceSetByVariant.set(variantId, priceSetId)
+    }
+  }
+  return priceSetByVariant
 }
 
 /** The live variant, and its product, of each price set that belongs to one. */

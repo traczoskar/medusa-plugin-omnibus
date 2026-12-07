@@ -44,7 +44,8 @@ offer for a shorter time, the reference covers that shorter period.
   prices follow the same rules as base prices.
 - A price with any other rule is not a public price and is skipped.
 - When one key has several unit prices (`min_quantity` 1 and none), the
-  lowest counts, as in Medusa.
+  lowest counts, as in Medusa. A price whose amount, currency, rules or
+  `min_quantity` cannot be read is skipped.
 - A list row runs from the list's `starts_at` (or the sync time) to its
   `ends_at` (or no end).
 
@@ -75,22 +76,26 @@ precision are one step.
 - A row that started at the sync time and no longer matches is removed
   instead of ending with zero length. So is a future row that no longer
   matches.
-- The sync time is the server clock when the sync writes.
+- The sync time is the database clock when the sync writes, read after
+  it takes its locks.
 - Syncs that share a scope run one after another. The workflow step holds
   Medusa's lock (Locking module) on the scope while it reads the catalog
   and writes, so the last sync wins. No database transaction stays open
   while the catalog is read. The write also takes a Postgres advisory lock
   per scope, so concurrent writes never break the history.
+- A sync of some prices of a price list reads only those prices.
+- A write reads only the rows of its scope that apply now or later; rows
+  that ended never change (N5).
 
 ## Reference rules
 
 1. A price applied in the window: the lowest effective price of every step
    that overlaps the window. Label `full_window` when a price applied at
-   every moment of the window, otherwise `since_first_record` (the product
+   every moment of the window, otherwise `partial_window` (the product
    is newer than the window, or was off sale for part of it).
 2. No price applied in the window (the product launched, or came back, on
    the reduction day): the lowest effective price of that day before the
-   step. Label `since_first_record`.
+   step. Label `partial_window`.
 3. Otherwise `null`.
 
 The reference is returned even when the current price is not below it. Only
@@ -105,8 +110,8 @@ reference whenever it does.
 | S2 | The price never changed | `null` |
 | S3 | A drop after a stable price | lowest price in the window, `full_window` |
 | S4 | Steps 100, 90, 80 | at the 80 step the reference is 90 |
-| S5 | Offering shorter than the window | lowest price since the first record, `since_first_record` |
-| S6 | Reduction on launch day | lowest price before the step, `since_first_record` |
+| S5 | Offering shorter than the window | lowest price since the first record, `partial_window` |
+| S6 | Reduction on launch day | lowest price before the step, `partial_window` |
 | S7 | Two rows of the reduced amount one millisecond apart | one step; neither is the reference |
 | S8 | Price list with a future `starts_at` | a future row; the price applies from its start |
 | S9 | Price list reaches `ends_at` | the base price applies again; the sale price stays in the next window |
@@ -128,9 +133,9 @@ reference whenever it does.
 | S25 | A variant removed through a product update *(integration)* | its open rows end |
 | S26 | A draft product, a product outside the key's sales channels, an unknown id *(integration)* | left out of the store response |
 | S27 | A region price *(integration)* | its own history; it applies above the currency price when the storefront passes the region |
-| S28 | A product back on sale on the reduction day after a gap longer than the window | the lowest price of that day before the step, `since_first_record` |
+| S28 | A product back on sale on the reduction day after a gap longer than the window | the lowest price of that day before the step, `partial_window` |
 | S29 | Two unit prices of one key (`min_quantity` 1 and none) | the lower one is recorded |
-| S30 | No price for part of the window | the lowest price in the window, `since_first_record` |
+| S30 | No price for part of the window | the lowest price in the window, `partial_window` |
 | S31 | A reduction on a day whose local midnight is skipped by a clock change | the window ends at the first moment of that day |
 | S32 | A burst of concurrent syncs *(integration)* | all finish; one open row per key |
 
@@ -147,3 +152,7 @@ Checked with property-based tests (fast-check):
   time on.
 - **N5**: rows that ended by the time of a sync never change.
 - **N6**: the effective timeline gives the effective price at every moment.
+- **N7**: reading the recent history first gives the same result as reading
+  the whole history.
+- **N8**: the database filter of a sync selects exactly the rows its scopes
+  own.

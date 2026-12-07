@@ -1,7 +1,10 @@
+import { covers } from "../src/lib/interval"
 import type { CatalogPrice } from "../src/lib/prices"
+import { omnibusFromTimeline, type ReadSettings, type VariantOmnibus } from "../src/lib/read"
 import type { DesiredRow, StoredRow } from "../src/lib/scopes"
-import type { HistoryPoint, HistorySource } from "../src/lib/types"
-import type { WindowSettings } from "../src/lib/window"
+import { amountOf, effectiveTimeline } from "../src/lib/timeline"
+import type { HistoryPoint, HistorySource, OmnibusReference } from "../src/lib/types"
+import { referenceFromTimeline, type WindowSettings } from "../src/lib/window"
 
 export const WARSAW: WindowSettings = {
   timeZone: "Europe/Warsaw",
@@ -71,4 +74,24 @@ export function desired(
     valid_to: to ? at(to) : null,
     ...overrides,
   }
+}
+
+/** Unit price a customer pays at `at`, straight from the rows in effect then. */
+export function effectiveAmount(points: readonly HistoryPoint[], at: Date): number | null {
+  const time = at.getTime()
+  return amountOf(points.filter((point) => covers(point.valid_from, point.valid_to, time)))
+}
+
+/** Reference for the reduction that starts at `asOf`, from raw history rows. */
+export function resolveOmnibusReference(
+  input: WindowSettings & { entries: readonly HistoryPoint[]; asOf: Date; currencyCode: string }
+): OmnibusReference | null {
+  return referenceFromTimeline(effectiveTimeline(input.entries, input.currencyCode), input.asOf, input)
+}
+
+/** Omnibus data for one variant from raw history rows. */
+export function omnibusForVariant(
+  args: ReadSettings & { entries: readonly HistoryPoint[]; currencyCode: string }
+): VariantOmnibus {
+  return omnibusFromTimeline(effectiveTimeline(args.entries, args.currencyCode), args)
 }

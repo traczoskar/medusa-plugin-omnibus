@@ -18,9 +18,11 @@ import {
   loadPriceLists,
   loadStoreCurrencies,
   loadPriceSetOwners,
+  loadVariantPriceSets,
   loadVariants,
   loadVariantStates,
 } from "./catalog"
+import { createLimiter } from "../../utils/limiter"
 import { queryOf, type Query } from "../../utils/query"
 
 export type RecordPriceHistoryInput = {
@@ -38,6 +40,15 @@ export const recordPriceHistoryStepId = "omnibus-record-price-history"
 
 /** How long a sync waits for another sync of the same scope to finish. */
 const LOCK_TIMEOUT_SECONDS = 60
+
+/**
+ * Syncs that may wait for or hold locks at once in this process. Some
+ * locking providers (Postgres) hold a database connection for each of them,
+ * so this keeps a burst of events from taking the whole connection pool.
+ */
+const MAX_CONCURRENT_SYNCS = 2
+
+const limitSyncs = createLimiter(MAX_CONCURRENT_SYNCS)
 
 /** Which history each input touches. Reads only ids, never prices. */
 async function scopesFor(
@@ -87,7 +98,23 @@ async function desiredRowsFor(
   )
 
   const listScopes = scopes.flatMap((scope) => (scope.kind === "price_list" ? [scope] : []))
-  const lists = await loadPriceLists(query, listScopes.map((scope) => scope.price_list_id))
+  const priceSetByVariant = await loadVariantPriceSets(
+    query,
+    listScopes.flatMap((scope) => scope.variant_ids ?? [])
+  )
+  const lists = await loadPriceLists(
+    query,
+    listScopes.map((scope) => ({
+      price_list_id: scope.price_list_id,
+      price_set_ids:
+        scope.variant_ids === null
+          ? null
+          : scope.variant_ids.flatMap((id) => {
+              const priceSetId = priceSetByVariant.get(id)
+              return priceSetId ? [priceSetId] : []
+            }),
+    }))
+  )
   const ownerByPriceSet = await loadPriceSetOwners(
     query,
     [...lists.values()].flatMap((list) => list.prices.map((price) => price.price_set_id))
@@ -113,7 +140,8 @@ async function desiredRowsFor(
  * reads the current prices and writes, so syncs of one scope run one after
  * another and the last one wins. No database transaction stays open while
  * the prices are read. With more than one Medusa process, configure a shared
- * locking provider (Redis or Postgres).
+ * locking provider. At most `MAX_CONCURRENT_SYNCS` syncs wait for or hold
+ * locks at once in one process.
  *
  * There is no compensation: the history records prices that were shown, and
  * the next sync of the same scope converges it again.
@@ -130,17 +158,19 @@ export const recordPriceHistoryStep = createStep(
     }
     const options = await omnibus.getOptions()
     const currencies = options.currencies ?? (await loadStoreCurrencies(query))
-    const result = await locking.execute(
-      lockKeys(scopes),
-      async (signal) => {
-        const desired = await desiredRowsFor(query, scopes, {
-          currencies,
-          priceListTypes: options.priceListTypes,
-        })
-        signal?.throwIfAborted()
-        return await omnibus.syncHistory(scopes, desired)
-      },
-      { timeout: LOCK_TIMEOUT_SECONDS }
+    const result = await limitSyncs(() =>
+      locking.execute(
+        lockKeys(scopes),
+        async (signal) => {
+          const desired = await desiredRowsFor(query, scopes, {
+            currencies,
+            priceListTypes: options.priceListTypes,
+          })
+          signal?.throwIfAborted()
+          return await omnibus.syncHistory(scopes, desired)
+        },
+        { timeout: LOCK_TIMEOUT_SECONDS }
+      )
     )
     return new StepResponse(result)
   }

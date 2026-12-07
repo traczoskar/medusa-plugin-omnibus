@@ -12,13 +12,14 @@ import { isEmptyChanges, planScopes, type HistoryChanges } from "../../lib/plan"
 import {
   lockKeys,
   mergeScopes,
+  ownedRowsFilter,
   type DesiredRow,
   type HistoryScope,
   type StoredRow,
 } from "../../lib/scopes"
 import type { HistoryPoint } from "../../lib/types"
 import OmnibusPriceEntry from "./models/omnibus-price-entry"
-import { LOCK_SQL } from "./sql"
+import { LOCK_SQL, NOW_SQL } from "./sql"
 
 type PriceEntry = InferEntityType<typeof OmnibusPriceEntry>
 
@@ -60,26 +61,6 @@ function toStoredRow(entry: PriceEntry): StoredRow {
     price_list_id: entry.price_list_id,
     ...toHistoryPoint(entry),
   }
-}
-
-/** Filter for every stored row the scopes own. */
-function ownedRowsFilter(scopes: readonly HistoryScope[]): Record<string, unknown> {
-  const or: Array<Record<string, unknown>> = []
-  const ids = (kind: "base" | "variant") =>
-    scopes.flatMap((scope) => (scope.kind === kind ? [scope.variant_id] : []))
-  const baseIds = ids("base")
-  const variantIds = ids("variant")
-  if (baseIds.length > 0) or.push({ variant_id: baseIds, price_list_id: null })
-  if (variantIds.length > 0) or.push({ variant_id: variantIds })
-  for (const scope of scopes) {
-    if (scope.kind !== "price_list") continue
-    or.push(
-      scope.variant_ids === null
-        ? { price_list_id: scope.price_list_id }
-        : { price_list_id: scope.price_list_id, variant_id: scope.variant_ids }
-    )
-  }
-  return { $or: or }
 }
 
 /**
@@ -179,9 +160,13 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
     return await this.syncHistory_(scopes, desired, sharedContext)
   }
 
-  /** The sync's "now". A method so tests can move the clock. */
-  protected currentTime(): Date {
-    return new Date()
+  /**
+   * The sync's "now", from the database clock (see `NOW_SQL`). A method so
+   * tests can move the clock.
+   */
+  protected async currentTime(manager: SqlEntityManager): Promise<Date> {
+    const [row] = await manager.execute<Array<{ now: Date | string }>>(NOW_SQL, [], "all")
+    return new Date(row!.now)
   }
 
   @InjectTransactionManager()
@@ -195,9 +180,15 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
 
     const manager = sharedContext.transactionManager as SqlEntityManager
     await manager.execute(LOCK_SQL, [lockKeys(owned)], "all")
-    const now = this.currentTime()
+    const now = await this.currentTime(manager)
+    // Rows that ended by now never change (N5), so only the rest are read.
     const entries = await this.omnibusPriceEntryService_.list(
-      ownedRowsFilter(owned),
+      {
+        $and: [
+          ownedRowsFilter(owned),
+          { $or: [{ valid_to: null }, { valid_to: { $gt: now } }] },
+        ],
+      },
       { take: null },
       sharedContext
     )

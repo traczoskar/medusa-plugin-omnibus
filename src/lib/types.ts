@@ -1,7 +1,7 @@
 /**
  * Where a recorded unit price came from: the base price, or a price list of
  * type `sale` or `override`. The type decides which price applies when
- * several are in effect at once (see `effectiveAmount`).
+ * several are in effect at once (see `amountOf`).
  */
 export const PRICE_LIST_TYPES = ["sale", "override"] as const
 
@@ -12,14 +12,16 @@ export const HISTORY_SOURCES = ["base", ...PRICE_LIST_TYPES] as const
 export type HistorySource = (typeof HISTORY_SOURCES)[number]
 
 /**
- * `full_window`: the history covers the whole window, so the reference is
- * the lowest price of the full window.
- * `since_first_record`: the history starts inside the window, so the
- * reference covers only the recorded part. That happens when the product
- * launched less than `windowDays` ago, or when the plugin was installed less
- * than `windowDays` ago.
+ * `full_window`: a price applied at every moment of the window, and the
+ * reference is the lowest of them.
+ * `partial_window`: prices applied during only part of the window, and the
+ * reference is the lowest of those. That happens when the product launched
+ * (or the plugin was installed) less than `windowDays` ago, when the product
+ * was off sale for part of the window, or when it came back on the day of
+ * the reduction (the reference is then the lowest price of that day before
+ * the reduction).
  */
-export type OmnibusLabel = "full_window" | "since_first_record"
+export type OmnibusLabel = "full_window" | "partial_window"
 
 export type OmnibusReference = {
   amount: number

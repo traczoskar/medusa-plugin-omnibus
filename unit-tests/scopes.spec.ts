@@ -1,3 +1,5 @@
+import fc from "fast-check"
+
 import type { CatalogPriceList } from "../src/lib/prices"
 import {
   desiredBaseRows,
@@ -5,7 +7,11 @@ import {
   inScope,
   lockKeys,
   mergeScopes,
+  ownedRowsFilter,
   scopeLockName,
+  type HistoryKey,
+  type HistoryScope,
+  type RowCondition,
 } from "../src/lib/scopes"
 import { at, price } from "./helpers"
 
@@ -45,6 +51,66 @@ describe("mergeScopes", () => {
       { kind: "price_list", price_list_id: "pl_1", variant_ids: ["v1", "v2"] },
       { kind: "price_list", price_list_id: "pl_2", variant_ids: null },
     ])
+  })
+})
+
+describe("ownedRowsFilter", () => {
+  const variantArb = fc.constantFrom("v1", "v2", "v3")
+  const scopeArb: fc.Arbitrary<HistoryScope> = fc.oneof(
+    variantArb.map((id) => ({ kind: "base" as const, variant_id: id })),
+    variantArb.map((id) => ({ kind: "variant" as const, variant_id: id })),
+    fc
+      .record({
+        price_list_id: fc.constantFrom("pl_1", "pl_2"),
+        variant_ids: fc.option(fc.uniqueArray(variantArb, { minLength: 1, maxLength: 3 }), {
+          nil: null,
+        }),
+      })
+      .map((scope) => ({ kind: "price_list" as const, ...scope }))
+  )
+  const keyArb: fc.Arbitrary<HistoryKey> = fc.record({
+    variant_id: variantArb,
+    currency_code: fc.constant("eur"),
+    price_list_id: fc.constantFrom(null, "pl_1", "pl_2"),
+    region_id: fc.constantFrom(null, "reg_1"),
+  })
+
+  /** How the database reads a condition: a list is IN, null is IS NULL, a missing field matches anything. */
+  function matches(filter: { $or: RowCondition[] }, key: HistoryKey): boolean {
+    return filter.$or.some(
+      (condition) =>
+        (condition.variant_id === undefined || condition.variant_id.includes(key.variant_id)) &&
+        (condition.price_list_id === undefined || condition.price_list_id === key.price_list_id)
+    )
+  }
+
+  it("N8: selects exactly the rows inScope gives the scopes", () => {
+    fc.assert(
+      fc.property(fc.array(scopeArb, { minLength: 1, maxLength: 6 }), keyArb, (scopes, key) => {
+        expect(matches(ownedRowsFilter(scopes), key)).toBe(
+          scopes.some((scope) => inScope(key, scope))
+        )
+      }),
+      { numRuns: 2000 }
+    )
+  })
+
+  it("merges the conditions of scopes with the same price list", () => {
+    expect(
+      ownedRowsFilter([
+        { kind: "base", variant_id: "v1" },
+        { kind: "base", variant_id: "v2" },
+        { kind: "variant", variant_id: "v3" },
+        { kind: "price_list", price_list_id: "pl_1", variant_ids: ["v1"] },
+        { kind: "price_list", price_list_id: "pl_1", variant_ids: null },
+      ])
+    ).toEqual({
+      $or: [
+        { variant_id: ["v1", "v2"], price_list_id: null },
+        { variant_id: ["v3"] },
+        { price_list_id: "pl_1" },
+      ],
+    })
   })
 })
 

@@ -1,6 +1,6 @@
-import { omnibusWindow, resolveOmnibusReference } from "../src/lib/window"
+import { omnibusWindow } from "../src/lib/window"
 import type { HistoryPoint } from "../src/lib/types"
-import { WARSAW, at, point } from "./helpers"
+import { WARSAW, at, point, resolveOmnibusReference } from "./helpers"
 
 function resolve(entries: HistoryPoint[], asOf: string, currencyCode = "eur") {
   return resolveOmnibusReference({ ...WARSAW, entries, asOf: at(asOf), currencyCode })
@@ -27,7 +27,7 @@ describe("omnibusWindow", () => {
   })
 })
 
-describe("resolveOmnibusReference", () => {
+describe("referenceFromTimeline", () => {
   it("S1: no history gives no reference", () => {
     expect(resolve([], "2026-03-10T08:00:00Z")).toBeNull()
   })
@@ -79,7 +79,7 @@ describe("resolveOmnibusReference", () => {
     ]
     expect(resolve(entries, "2026-03-20T09:00:00Z")).toEqual({
       amount: 70,
-      label: "since_first_record",
+      label: "partial_window",
     })
   })
 
@@ -91,7 +91,7 @@ describe("resolveOmnibusReference", () => {
     ]
     expect(resolve(entries, "2026-03-01T13:00:00Z")).toEqual({
       amount: 100,
-      label: "since_first_record",
+      label: "partial_window",
     })
   })
 
@@ -103,7 +103,7 @@ describe("resolveOmnibusReference", () => {
     ]
     expect(resolve(entries, "2026-03-01T13:00:00.001Z")).toEqual({
       amount: 100,
-      label: "since_first_record",
+      label: "partial_window",
     })
   })
 
@@ -115,7 +115,7 @@ describe("resolveOmnibusReference", () => {
     ]
     expect(resolve(entries, "2026-03-01T13:00:00Z")).toEqual({
       amount: 80,
-      label: "since_first_record",
+      label: "partial_window",
     })
   })
 
@@ -173,11 +173,11 @@ describe("resolveOmnibusReference", () => {
     ]
     expect(resolve(entries, "2026-03-10T10:00:00Z")).toEqual({
       amount: 100,
-      label: "since_first_record",
+      label: "partial_window",
     })
   })
 
-  it("S30: a gap in the window makes the reference since_first_record", () => {
+  it("S30: a gap in the window makes the reference partial_window", () => {
     const entries = [
       point(90, "2026-01-01T00:00:00Z", "2026-01-15T00:00:00Z"),
       point(100, "2026-03-05T00:00:00Z", "2026-03-10T08:00:00Z"),
@@ -185,7 +185,7 @@ describe("resolveOmnibusReference", () => {
     ]
     expect(resolve(entries, "2026-03-10T08:00:00Z")).toEqual({
       amount: 100,
-      label: "since_first_record",
+      label: "partial_window",
     })
   })
 

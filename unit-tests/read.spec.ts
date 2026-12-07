@@ -1,8 +1,61 @@
-import { omnibusForVariant, readOmnibus, type HistoryLoader } from "../src/lib/read"
+import { historyReadStart, isDecidedSince, readOmnibus, type HistoryLoader } from "../src/lib/read"
+import { effectiveTimeline } from "../src/lib/timeline"
 import type { HistoryPoint } from "../src/lib/types"
-import { WARSAW, at, point } from "./helpers"
+import { omnibusWindow } from "../src/lib/window"
+import { WARSAW, at, omnibusForVariant, point } from "./helpers"
 
-describe("omnibusForVariant", () => {
+const DAY = 24 * 60 * 60 * 1000
+
+describe("historyReadStart", () => {
+  const now = at("2026-06-01T12:00:00Z")
+
+  it("covers a step that started up to a window ago and that step's window", () => {
+    expect(historyReadStart({ ...WARSAW, now })).toEqual(new Date(now.getTime() - 62 * DAY))
+  })
+
+  it("starts two days before the window of an explicit step start", () => {
+    const asOf = at("2026-03-15T10:00:00Z")
+    expect(historyReadStart({ ...WARSAW, now, asOf })).toEqual(
+      new Date(omnibusWindow(asOf, WARSAW).start.getTime() - 2 * DAY)
+    )
+  })
+
+  it("never starts after now, even for a step start far ahead", () => {
+    const asOf = new Date(now.getTime() + 100 * DAY)
+    expect(historyReadStart({ ...WARSAW, now, asOf })).toEqual(new Date(now.getTime() - 2 * DAY))
+  })
+})
+
+describe("isDecidedSince", () => {
+  const now = at("2026-06-01T12:00:00Z")
+  const since = at("2026-04-01T00:00:00Z")
+  const timeline = (from: string) =>
+    effectiveTimeline([point(100, "2025-01-01T00:00:00Z", from), point(80, from)], "eur")
+
+  it("decides a variant without a current price", () => {
+    expect(isDecidedSince([], since, { ...WARSAW, now })).toBe(true)
+  })
+
+  it("decides a step whose window starts after since", () => {
+    expect(isDecidedSince(timeline("2026-05-20T00:00:00Z"), since, { ...WARSAW, now })).toBe(true)
+  })
+
+  it("does not decide a step whose window starts before since", () => {
+    expect(isDecidedSince(timeline("2026-04-20T00:00:00Z"), since, { ...WARSAW, now })).toBe(false)
+  })
+
+  it("does not decide a step that started before since", () => {
+    expect(isDecidedSince(timeline("2026-03-01T00:00:00Z"), since, { ...WARSAW, now })).toBe(false)
+  })
+
+  it("decides by the window of an explicit step start", () => {
+    const segments = timeline("2026-03-01T00:00:00Z")
+    expect(isDecidedSince(segments, since, { ...WARSAW, now, asOf: at("2026-05-20T00:00:00Z") })).toBe(true)
+    expect(isDecidedSince(segments, since, { ...WARSAW, now, asOf: at("2026-04-20T00:00:00Z") })).toBe(false)
+  })
+})
+
+describe("omnibusFromTimeline", () => {
   const entries = [
     point(100, "2026-01-01T00:00:00Z", "2026-03-10T08:00:00Z"),
     point(80, "2026-03-10T08:00:00Z"),

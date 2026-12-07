@@ -138,7 +138,9 @@ export function planScopes(args: {
   for (const row of args.rows) {
     if (!owned(row)) continue
     const key = keyOf(row)
-    rowsByKey.set(key, [...(rowsByKey.get(key) ?? []), row])
+    const keyRows = rowsByKey.get(key)
+    if (keyRows) keyRows.push(row)
+    else rowsByKey.set(key, [row])
   }
   const desiredByKey = new Map<string, DesiredRow>()
   for (const row of args.desired) {

@@ -43,6 +43,8 @@ Node `>= 22.22.0`; `.nvmrc` pins 24 for development. Yarn 4.
   Medusa's locks on every scope while it reads prices and calls it, and
   `syncHistory` takes the scopes' advisory locks in sorted order. Never hold
   a database transaction while reading prices.
+- The package exports only `./workflows`, `./modules/*` and `./admin`.
+  Everything else is internal and may change in any release.
 - A new rule needs a scenario in `SPEC.md` and a test.
 
 ## Style

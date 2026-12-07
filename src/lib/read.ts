@@ -14,13 +14,18 @@ export type VariantOmnibus = {
   reference: OmnibusReference | null
 }
 
-type ReadSettings = WindowSettings & {
+export type ReadSettings = WindowSettings & {
   now: Date
   /** Evaluate a reduction from this moment instead of the current step. */
   asOf?: Date | null
 }
 
-/** Omnibus data for one variant from its effective timeline. */
+/**
+ * Omnibus data for one variant from its effective timeline. `asOf` defaults
+ * to the start of the step that set the current price. Pass it to evaluate a
+ * different reduction, for example one the storefront announces from a later
+ * date.
+ */
 export function omnibusFromTimeline(
   segments: readonly PriceSegment[],
   settings: ReadSettings
@@ -32,17 +37,6 @@ export function omnibusFromTimeline(
     as_of: asOf ? asOf.toISOString() : null,
     reference: asOf ? referenceFromTimeline(segments, asOf, settings) : null,
   }
-}
-
-/**
- * Omnibus data for one variant in one currency. `asOf` defaults to the start
- * of the step that set the current price. Pass it to evaluate a different
- * reduction, for example one the storefront announces from a later date.
- */
-export function omnibusForVariant(
-  args: ReadSettings & { entries: readonly HistoryPoint[]; currencyCode: string }
-): VariantOmnibus {
-  return omnibusFromTimeline(effectiveTimeline(args.entries, args.currencyCode), args)
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000

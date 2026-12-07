@@ -21,11 +21,13 @@ reference price your storefront needs to show next to a reduced price.
   Medusa's own price selection (an override wins; a sale applies only when
   it is below the base price).
 - Computes the reference price for a reduction step:
-  - `full_window`: the lowest price in the 30 full calendar days before the
-    day the reduction started;
-  - `since_first_record`: the history is shorter than 30 days (the product
-    launched recently, or the plugin was installed recently), so the
-    reference covers the recorded period.
+  - `full_window`: a price applied throughout the 30 full calendar days
+    before the day the reduction started, and the reference is the lowest
+    of them;
+  - `partial_window`: prices applied during only part of that period (the
+    product launched, or the plugin was installed, less than 30 days ago;
+    the product was off sale for a while; or it came back on the day of the
+    reduction), and the reference is the lowest of those prices.
 - Uses calendar days in your store's time zone, compares amounts at the
   precision of each currency (JPY, KWD), and skips price lists with rules
   (customer groups, sales channels), prices with rules other than a region,
@@ -57,8 +59,10 @@ plugins: [
 ]
 ```
 
-`reconcile` (a daily job that repairs missed events) is accepted but the job
-is not built yet.
+A sync that fails (a lock timeout, a database error) is logged and not
+retried by the plugin. The next sync of the same variant or price list
+repairs the history; to repair it at once, run `recordPriceHistoryWorkflow`
+(see below).
 
 ## Store API
 
@@ -89,6 +93,11 @@ sales channel. Up to 100 variant ids per request.
   `as_of` in the query to evaluate a reduction announced from another date.
 - `reference` is returned even when `current_amount` is not lower. Show it
   whenever you announce a reduction; `null` means no price applied before.
+- Amounts are the amounts stored in Medusa, with or without tax as your
+  price preferences say. Show `reference` with the same tax treatment as
+  `current_amount`. Keep one tax-inclusive setting for a region and its
+  currency: like Medusa when it picks a price, the plugin compares stored
+  amounts as they are.
 
 ## Recording prices yourself
 
@@ -137,12 +146,16 @@ rules and can break the history. Do not use them.
 Every sync holds Medusa's lock (the Locking module) on each variant and
 price list it touches while it reads the current prices and writes, so the
 last sync wins. No database transaction stays open while prices are read.
+The time a sync writes is the database clock, so every process agrees on
+it.
 
 - The default in-memory locking provider works within one process. With
   more than one Medusa process (a server and a worker), configure a shared
-  provider: `@medusajs/medusa/locking-redis` or
-  `@medusajs/medusa/locking-postgres`. The Postgres provider keeps one
-  database connection per running sync, so leave room for it in the pool.
+  provider. Prefer `@medusajs/medusa/locking-redis`.
+  `@medusajs/medusa/locking-postgres` also works, but it holds a database
+  connection for every sync that waits for or holds a lock. The plugin runs
+  at most 2 such syncs at a time per process, so each process needs up to
+  2 connections for them on top of its usual load.
 - The write also takes a Postgres advisory lock per variant and price list,
   so concurrent writes never break the history, even without a shared
   provider. Only the order of concurrent syncs is then not guaranteed.

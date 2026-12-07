@@ -35,7 +35,7 @@ function byPriority(left: HistoryPoint, right: HistoryPoint): number {
  *
  * Null when no price is in effect.
  */
-function amountOf(active: readonly HistoryPoint[]): number | null {
+export function amountOf(active: readonly HistoryPoint[]): number | null {
   const ordered = [...active].sort(byPriority)
   const base = ordered.find((point) => point.source === "base")
   const listPrice = ordered.find((point) => point.source !== "base")
@@ -43,17 +43,6 @@ function amountOf(active: readonly HistoryPoint[]): number | null {
   if (listPrice.source === "override") return listPrice.amount
   const original = ordered.find((point) => point.source === "override") ?? base
   return original ? Math.min(listPrice.amount, original.amount) : listPrice.amount
-}
-
-/** Unit price a customer pays at `at` (see `amountOf`). */
-export function effectiveAmount(
-  points: readonly HistoryPoint[],
-  at: Date
-): number | null {
-  const time = at.getTime()
-  return amountOf(
-    appliedPoints(points).filter((point) => covers(point.valid_from, point.valid_to, time))
-  )
 }
 
 /**

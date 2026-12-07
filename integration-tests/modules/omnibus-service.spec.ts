@@ -46,10 +46,12 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
   pathToMigrations: path.join(__dirname, "../../src/modules/omnibus/migrations"),
   moduleOptions: { timeZone: "Europe/Warsaw", currencies: ["eur"] },
   testSuite: ({ service, medusaApp }) => {
-    /** Syncs as if the server clock showed `now`. */
+    /** Syncs as if the database clock showed `now`. */
     function sync(scopes: HistoryScope[], rows: DesiredRow[], now: string) {
-      const instance = medusaApp.modules[OMNIBUS_MODULE] as unknown as { currentTime(): Date }
-      jest.spyOn(instance, "currentTime").mockReturnValue(at(now))
+      const instance = medusaApp.modules[OMNIBUS_MODULE] as unknown as {
+        currentTime(): Promise<Date>
+      }
+      jest.spyOn(instance, "currentTime").mockResolvedValue(at(now))
       return service.syncHistory(scopes, rows)
     }
 
@@ -75,7 +77,6 @@ moduleIntegrationTestRunner<OmnibusModuleService>({
         timeZone: "Europe/Warsaw",
         windowDays: 30,
         priceListTypes: ["sale", "override"],
-        reconcile: true,
       })
     })
 

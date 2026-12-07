@@ -15,8 +15,6 @@ export type OmnibusPluginOptions = {
   windowDays?: number
   /** Price list types that count as public prices. Default: both. */
   priceListTypes?: PriceListType[]
-  /** Run the daily reconciliation job. Default: true. */
-  reconcile?: boolean
 }
 
 export type ResolvedOmnibusOptions = {
@@ -24,7 +22,6 @@ export type ResolvedOmnibusOptions = {
   timeZone: string
   windowDays: number
   priceListTypes: PriceListType[]
-  reconcile: boolean
 }
 
 export class OmnibusOptionsError extends Error {
@@ -102,15 +99,6 @@ function readPriceListTypes(
   return [...new Set(value)] as PriceListType[]
 }
 
-function readReconcile(value: unknown, problems: string[]): boolean {
-  if (value === undefined) return true
-  if (typeof value !== "boolean") {
-    problems.push("reconcile must be a boolean")
-    return true
-  }
-  return value
-}
-
 /** Applies defaults and reports every invalid option at once. */
 export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
   if (input === null || typeof input !== "object") {
@@ -125,7 +113,6 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     timeZone: readTimeZone(raw.timeZone, problems),
     windowDays: readWindowDays(raw.windowDays, problems),
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
-    reconcile: readReconcile(raw.reconcile, problems),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved

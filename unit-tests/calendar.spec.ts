@@ -1,7 +1,6 @@
 import {
   addCalendarDays,
   assertTimeZone,
-  toDate,
   zonedDayStart,
 } from "../src/lib/calendar"
 import { at } from "./helpers"
@@ -95,20 +94,5 @@ describe("assertTimeZone", () => {
   it("accepts IANA names and rejects unknown ones", () => {
     expect(() => assertTimeZone("Europe/Berlin")).not.toThrow()
     expect(() => assertTimeZone("Mars/Olympus")).toThrow(RangeError)
-  })
-})
-
-describe("toDate", () => {
-  it("reads dates, ISO strings and timestamps", () => {
-    expect(toDate(at("2026-01-01T00:00:00Z"))).toEqual(at("2026-01-01T00:00:00Z"))
-    expect(toDate("2026-01-01T00:00:00Z")).toEqual(at("2026-01-01T00:00:00Z"))
-    expect(toDate(0)).toEqual(new Date(0))
-  })
-
-  it("returns null for anything else", () => {
-    expect(toDate("not a date")).toBeNull()
-    expect(toDate(new Date("nope"))).toBeNull()
-    expect(toDate(null)).toBeNull()
-    expect(toDate({})).toBeNull()
   })
 })

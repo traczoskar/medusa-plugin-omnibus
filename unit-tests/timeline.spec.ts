@@ -1,7 +1,7 @@
-import { effectiveAmount, effectiveTimeline, segmentAt } from "../src/lib/timeline"
-import { at, point } from "./helpers"
+import { effectiveTimeline, segmentAt } from "../src/lib/timeline"
+import { at, effectiveAmount, point } from "./helpers"
 
-describe("effectiveAmount", () => {
+describe("amountOf", () => {
   const moment = at("2026-03-01T12:00:00Z")
 
   it("uses the base price when no list applies", () => {

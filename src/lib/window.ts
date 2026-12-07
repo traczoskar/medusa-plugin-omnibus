@@ -1,7 +1,7 @@
 import { addCalendarDays, zonedDayStart } from "./calendar"
 import { endTime, overlaps } from "./interval"
-import { effectiveTimeline, segmentAt, type PriceSegment } from "./timeline"
-import type { HistoryPoint, OmnibusReference } from "./types"
+import { segmentAt, type PriceSegment } from "./timeline"
+import type { OmnibusReference } from "./types"
 
 export type WindowSettings = {
   timeZone: string
@@ -11,14 +11,6 @@ export type WindowSettings = {
 export type WindowBounds = {
   start: Date
   end: Date
-}
-
-export type ResolveReferenceInput = WindowSettings & {
-  /** Unit-price history of one variant in one currency, every source. */
-  entries: readonly HistoryPoint[]
-  /** Start of the reduction step. */
-  asOf: Date
-  currencyCode: string
 }
 
 /**
@@ -46,14 +38,6 @@ function inWindow(segments: readonly PriceSegment[], window: WindowBounds): Pric
   return segments.filter((segment) => overlaps(segment.from, segment.to, start, end))
 }
 
-/** Lowest effective price of every segment that overlaps the window. */
-export function lowestInWindow(
-  segments: readonly PriceSegment[],
-  window: WindowBounds
-): number | null {
-  return lowest(inWindow(segments, window))
-}
-
 /** Some price applied at every moment of the window. Expects segments oldest first. */
 function coversWindow(segments: readonly PriceSegment[], window: WindowBounds): boolean {
   let reached = window.start.getTime()
@@ -72,11 +56,11 @@ function coversWindow(segments: readonly PriceSegment[], window: WindowBounds): 
  *
  * - A price applied in the window: the lowest of them. `full_window` when a
  *   price applied at every moment of the window, otherwise
- *   `since_first_record` (the product is newer than the window, or was off
+ *   `partial_window` (the product is newer than the window, or was off
  *   sale for part of it).
  * - No price in the window (the product launched, or came back, on the
  *   reduction day): the lowest price of that day before the step in effect
- *   at `asOf`, `since_first_record`.
+ *   at `asOf`, `partial_window`.
  *
  * Null when neither applies. The reference is returned even when the current
  * price is not below it: only the storefront knows when it announces a
@@ -93,7 +77,7 @@ export function referenceFromTimeline(
   if (amount !== null) {
     return {
       amount,
-      label: coversWindow(overlapping, window) ? "full_window" : "since_first_record",
+      label: coversWindow(overlapping, window) ? "full_window" : "partial_window",
     }
   }
   const dayStart = window.end.getTime()
@@ -103,16 +87,5 @@ export function referenceFromTimeline(
       (segment) => segment.from.getTime() >= dayStart && segment.from.getTime() < stepStart
     )
   )
-  return sameDay === null ? null : { amount: sameDay, label: "since_first_record" }
-}
-
-/** `referenceFromTimeline` for raw history rows. */
-export function resolveOmnibusReference(
-  input: ResolveReferenceInput
-): OmnibusReference | null {
-  return referenceFromTimeline(
-    effectiveTimeline(input.entries, input.currencyCode),
-    input.asOf,
-    input
-  )
+  return sameDay === null ? null : { amount: sameDay, label: "partial_window" }
 }
