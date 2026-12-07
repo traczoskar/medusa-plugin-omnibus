@@ -19,3 +19,12 @@ export const NOW_SQL = "SELECT clock_timestamp() AS now"
 export const OPEN_SCOPES_SQL = `SELECT DISTINCT variant_id, price_list_id
 FROM omnibus_price_entry
 WHERE deleted_at IS NULL AND (valid_to IS NULL OR valid_to > ?)`
+
+/**
+ * Currencies with a price of the whole currency recorded for any of the
+ * variants. The array parameter works as in `LOCK_SQL`.
+ */
+export const CURRENCY_CODES_SQL = `SELECT DISTINCT currency_code
+FROM omnibus_price_entry
+WHERE deleted_at IS NULL AND region_id IS NULL AND variant_id = ANY(ARRAY[?]::text[])
+ORDER BY currency_code`

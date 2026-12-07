@@ -9,7 +9,7 @@ import { sdk } from "../../lib/sdk"
 import type { ReportResponse } from "../../lib/types"
 import { useAdminGet } from "../../lib/use-admin-get"
 
-function SyncButton({ onDone }: { onDone: () => void }) {
+function SyncButton() {
   const [busy, setBusy] = useState(false)
   const start = async () => {
     setBusy(true)
@@ -21,7 +21,6 @@ function SyncButton({ onDone }: { onDone: () => void }) {
         status === "started" ? "Full sync started" : "A full sync is already running",
         { description: "Reload the report in a minute to see its result." }
       )
-      onDone()
     } catch (error) {
       toast.error("Could not start the full sync", {
         description: error instanceof Error ? error.message : String(error),
@@ -38,7 +37,19 @@ function SyncButton({ onDone }: { onDone: () => void }) {
 }
 
 const OmnibusReportPage = () => {
-  const { data, error, loading, reload } = useAdminGet<ReportResponse>("/admin/omnibus/report")
+  const { data, error, errorStatus, loading, reload } =
+    useAdminGet<ReportResponse>("/admin/omnibus/report")
+
+  if (errorStatus === 404) {
+    return (
+      <Container className="flex flex-col gap-y-1 px-6 py-4">
+        <Heading level="h1">Omnibus report</Heading>
+        <Text size="small" className="text-ui-fg-subtle">
+          The Omnibus admin views are turned off in the plugin options (admin: false).
+        </Text>
+      </Container>
+    )
+  }
 
   return (
     <Container className="divide-y p-0">
@@ -55,7 +66,7 @@ const OmnibusReportPage = () => {
           <Button size="small" variant="secondary" onClick={reload}>
             Reload
           </Button>
-          <SyncButton onDone={reload} />
+          <SyncButton />
         </div>
       </div>
       {loading && !data ? (

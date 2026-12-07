@@ -109,6 +109,22 @@ describe("insightFromHistory", () => {
     ])
   })
 
+  it("leaves planned steps out and shows the current step without an end", () => {
+    const insight = insightFromHistory(
+      [
+        point(10, "2026-10-01T00:00:00Z"),
+        point(9, "2026-12-07T10:00:00Z", "2026-12-10T00:00:00Z", "sale"),
+        point(8, "2026-12-20T00:00:00Z", null, "sale"),
+      ],
+      "eur",
+      settings
+    )
+    expect(insight.steps).toEqual([
+      { amount: 10, from: "2026-10-01T00:00:00.000Z", to: "2026-12-07T10:00:00.000Z" },
+      { amount: 9, from: "2026-12-07T10:00:00.000Z", to: null },
+    ])
+  })
+
   it("has nothing to show without a history", () => {
     expect(insightFromHistory([], "eur", settings)).toMatchObject({
       current_amount: null,

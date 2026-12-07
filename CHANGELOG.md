@@ -18,9 +18,11 @@ version may change the public API.
 - Admin routes `GET /admin/omnibus/products/:id` and
   `GET /admin/omnibus/report`.
 - Module methods `listCurrencyCodes` and `listSaleVariantIds`.
-- Peer dependencies `@medusajs/admin-sdk`, `@medusajs/ui`,
-  `@medusajs/icons` and `@medusajs/js-sdk`, which every Medusa app with the
-  admin already has.
+- Peer dependencies `@medusajs/admin-sdk`, `@medusajs/ui` and
+  `@medusajs/js-sdk`, which every Medusa app with the admin already has.
+- Option `admin` (default `true`): `false` hides the admin views and turns
+  off their routes.
+- `yarn typecheck` also checks the admin code.
 
 ### Changed
 

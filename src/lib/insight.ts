@@ -44,30 +44,37 @@ function regularAmount(points: readonly HistoryPoint[], now: Date): number | nul
   return amountOf(active)
 }
 
-function stepsSince(segments: readonly PriceSegment[], from: Date | null): PriceStep[] {
+/**
+ * Steps that applied from `from` until `now`. A planned step is left out,
+ * and the current step has no end (`to: null`) even when its end is planned.
+ */
+function stepsBetween(segments: readonly PriceSegment[], from: Date | null, now: Date): PriceStep[] {
   const start = from?.getTime() ?? Number.NEGATIVE_INFINITY
+  const end = now.getTime()
   return segments
+    .filter((segment) => segment.from.getTime() <= end)
     .filter((segment) => segment.to === null || segment.to.getTime() > start)
     .map((segment) => ({
       amount: segment.amount,
       from: segment.from.toISOString(),
-      to: segment.to ? segment.to.toISOString() : null,
+      to: segment.to && segment.to.getTime() <= end ? segment.to.toISOString() : null,
     }))
 }
 
 /**
  * What the admin shows for one variant in one currency: the Omnibus data of
- * the current step, the regular price, whether a sale applies, and whether
- * the regular price is above the reference. Expects the variant's whole
- * history in that currency, or at least the rows from the window of the
- * current step on.
+ * the current step, the regular price, whether a sale applies, whether the
+ * regular price is above the reference, and the steps since the window of
+ * the current step started. Expects the rows that end at or after the start
+ * of that window, or never end, and the timeline they make (`readVariants`
+ * reads exactly that).
  */
-export function insightFromHistory(
+export function insightFromTimeline(
   points: readonly HistoryPoint[],
+  segments: readonly PriceSegment[],
   currencyCode: string,
   settings: ReadSettings
 ): VariantPriceInsight {
-  const segments = effectiveTimeline(points, currencyCode)
   const omnibus = omnibusFromTimeline(segments, settings)
   const regular = regularAmount(points, settings.now)
   const onSale =
@@ -87,6 +94,15 @@ export function insightFromHistory(
     regular_amount: regular,
     on_sale: onSale,
     issue,
-    steps: stepsSince(segments, windowStart),
+    steps: stepsBetween(segments, windowStart, settings.now),
   }
+}
+
+/** `insightFromTimeline` from the rows alone. */
+export function insightFromHistory(
+  points: readonly HistoryPoint[],
+  currencyCode: string,
+  settings: ReadSettings
+): VariantPriceInsight {
+  return insightFromTimeline(points, effectiveTimeline(points, currencyCode), currencyCode, settings)
 }

@@ -8,8 +8,8 @@ import type { ProductResponse, VariantPrice } from "../lib/types"
 import { useAdminGet } from "../lib/use-admin-get"
 
 type Row = {
+  variantId: string
   variantTitle: string
-  sku: string | null
   price: VariantPrice
 }
 
@@ -74,17 +74,19 @@ function StepsDrawer({ row, windowDays }: { row: Row; windowDays: number }) {
 }
 
 const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminProduct>) => {
-  const { data, error, loading } = useAdminGet<ProductResponse>(
+  const { data, error, errorStatus, loading } = useAdminGet<ProductResponse>(
     `/admin/omnibus/products/${product.id}`
   )
   const rows: Row[] = (data?.variants ?? []).flatMap((variant) =>
     variant.prices.map((price) => ({
+      variantId: variant.id,
       variantTitle: variant.title ?? variant.id,
-      sku: variant.sku,
       price,
     }))
   )
   const windowDays = data?.window_days ?? 30
+  // 404: the admin views are turned off in the plugin options.
+  if (errorStatus === 404) return null
 
   return (
     <Container className="divide-y p-0">
@@ -114,20 +116,21 @@ const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminPr
               <Table.HeaderCell>Variant</Table.HeaderCell>
               <Table.HeaderCell>Price now</Table.HeaderCell>
               <Table.HeaderCell>Regular</Table.HeaderCell>
-              <Table.HeaderCell>Lowest in {windowDays} days</Table.HeaderCell>
+              <Table.HeaderCell className="whitespace-nowrap">
+                Lowest in {windowDays} days
+              </Table.HeaderCell>
               <Table.HeaderCell>Status</Table.HeaderCell>
               <Table.HeaderCell />
             </Table.Row>
           </Table.Header>
           <Table.Body>
             {rows.map((row) => (
-              <Table.Row key={`${row.variantTitle}-${row.price.currency_code}`}>
-                <Table.Cell>
+              <Table.Row key={`${row.variantId}-${row.price.currency_code}`}>
+                <Table.Cell className="whitespace-nowrap">
                   <div className="flex flex-col">
                     <Text size="small">{row.variantTitle}</Text>
                     <Text size="xsmall" className="text-ui-fg-subtle">
                       {row.price.currency_code.toUpperCase()}
-                      {row.sku ? ` - ${row.sku}` : ""}
                     </Text>
                   </div>
                 </Table.Cell>
@@ -146,7 +149,7 @@ const OmnibusProductPricesWidget = ({ data: product }: DetailWidgetProps<AdminPr
                 <Table.Cell>
                   <ReferenceCell price={row.price} />
                 </Table.Cell>
-                <Table.Cell>
+                <Table.Cell className="whitespace-nowrap">
                   <PriceStatus price={row.price} />
                 </Table.Cell>
                 <Table.Cell className="text-right">

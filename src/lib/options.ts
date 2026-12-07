@@ -26,6 +26,13 @@ export type OmnibusPluginOptions = {
    * missed event left behind. Default: true.
    */
   reconcile?: boolean
+  /**
+   * Show the plugin's views in the admin: the price section on the product
+   * page and the Omnibus report. With `false` the section is hidden, the
+   * report page says it is turned off, and their admin routes answer 404.
+   * Default: true.
+   */
+  admin?: boolean
 }
 
 export type ResolvedOmnibusOptions = {
@@ -35,6 +42,7 @@ export type ResolvedOmnibusOptions = {
   priceListTypes: PriceListType[]
   maxConcurrentSyncs: number | null
   reconcile: boolean
+  admin: boolean
 }
 
 export class OmnibusOptionsError extends Error {
@@ -121,10 +129,10 @@ function readMaxConcurrentSyncs(value: unknown, problems: string[]): number | nu
   return value
 }
 
-function readReconcile(value: unknown, problems: string[]): boolean {
+function readFlag(name: string, value: unknown, problems: string[]): boolean {
   if (value === undefined) return true
   if (typeof value !== "boolean") {
-    problems.push("reconcile must be true or false")
+    problems.push(`${name} must be true or false`)
     return true
   }
   return value
@@ -145,7 +153,8 @@ export function resolveOptions(input: unknown): ResolvedOmnibusOptions {
     windowDays: readWindowDays(raw.windowDays, problems),
     priceListTypes: readPriceListTypes(raw.priceListTypes, problems),
     maxConcurrentSyncs: readMaxConcurrentSyncs(raw.maxConcurrentSyncs, problems),
-    reconcile: readReconcile(raw.reconcile, problems),
+    reconcile: readFlag("reconcile", raw.reconcile, problems),
+    admin: readFlag("admin", raw.admin, problems),
   }
   if (problems.length > 0) throw new OmnibusOptionsError(problems)
   return resolved

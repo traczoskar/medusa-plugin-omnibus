@@ -11535,7 +11535,6 @@ __metadata:
     "@medusajs/cli": "npm:2.23.2"
     "@medusajs/eslint-plugin": "npm:2.23.2"
     "@medusajs/framework": "npm:2.23.2"
-    "@medusajs/icons": "npm:2.23.2"
     "@medusajs/js-sdk": "npm:2.23.2"
     "@medusajs/medusa": "npm:2.23.2"
     "@medusajs/test-utils": "npm:2.23.2"
@@ -11552,13 +11551,13 @@ __metadata:
     jiti: "npm:^2.0.0"
     react: "npm:^19"
     react-dom: "npm:^19"
+    react-router-dom: "npm:7.18.5"
     ts-node: "npm:^10.9.2"
     typescript: "npm:^5.6.2"
     yalc: "npm:^1.0.0-pre.53"
   peerDependencies:
     "@medusajs/admin-sdk": ^2.23.0
     "@medusajs/framework": ^2.23.0
-    "@medusajs/icons": ^2.23.0
     "@medusajs/js-sdk": ^2.23.0
     "@medusajs/medusa": ^2.23.0
     "@medusajs/ui": ^4.0.0

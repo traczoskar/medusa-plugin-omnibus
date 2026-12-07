@@ -79,19 +79,23 @@ export type HistoryLoader = (
 const MAX_BOUNDED_READS = 3
 
 /**
- * Omnibus data for many variants in one currency. Reads the recent history
- * first. For a variant it does not decide (its price has not changed for
- * long), it reads again from the window of the step it found, which starts
- * earlier each time, and after a few reads the whole history.
+ * Evaluates many variants in one currency from bounded reads of their
+ * history. Reads the recent history first. For a variant it does not decide
+ * (its price has not changed for long), it reads again from the window of
+ * the step it found, which starts earlier each time, and after a few reads
+ * the whole history. `evaluate` gets every row that ends at or after the
+ * start of that window, or never ends, and the timeline they make, which is
+ * exact from there on.
  */
-export async function readOmnibus(
+export async function readVariants<T>(
   args: ReadSettings & {
     variantIds: readonly string[]
     currencyCode: string
     load: HistoryLoader
-  }
-): Promise<Record<string, VariantOmnibus>> {
-  const result = new Map<string, VariantOmnibus>()
+  },
+  evaluate: (points: HistoryPoint[], segments: PriceSegment[]) => T
+): Promise<Record<string, T>> {
+  const result = new Map<string, T>()
   let pending = [...new Set(args.variantIds)]
   let since: Date | null = historyReadStart(args)
   for (let reads = 1; ; reads += 1) {
@@ -99,10 +103,11 @@ export async function readOmnibus(
     const undecided: string[] = []
     let next = Infinity
     for (const id of pending) {
-      const segments = effectiveTimeline(history[id] ?? [], args.currencyCode)
+      const points = history[id] ?? []
+      const segments = effectiveTimeline(points, args.currencyCode)
       const needed = neededFrom(segments, args)?.getTime() ?? null
       if (since === null || needed === null || needed > since.getTime()) {
-        result.set(id, omnibusFromTimeline(segments, args))
+        result.set(id, evaluate(points, segments))
       } else {
         undecided.push(id)
         next = Math.min(next, needed - SLACK_DAYS * DAY_MS)
@@ -113,4 +118,15 @@ export async function readOmnibus(
     since = reads < MAX_BOUNDED_READS ? new Date(next) : null
   }
   return Object.fromEntries(args.variantIds.map((id) => [id, result.get(id)!]))
+}
+
+/** Omnibus data for many variants in one currency (see `readVariants`). */
+export async function readOmnibus(
+  args: ReadSettings & {
+    variantIds: readonly string[]
+    currencyCode: string
+    load: HistoryLoader
+  }
+): Promise<Record<string, VariantOmnibus>> {
+  return readVariants(args, (_points, segments) => omnibusFromTimeline(segments, args))
 }

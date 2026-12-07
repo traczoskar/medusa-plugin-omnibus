@@ -19,7 +19,7 @@ import {
 } from "../../lib/scopes"
 import type { HistoryPoint } from "../../lib/types"
 import OmnibusPriceEntry from "./models/omnibus-price-entry"
-import { LOCK_SQL, NOW_SQL, OPEN_SCOPES_SQL } from "./sql"
+import { CURRENCY_CODES_SQL, LOCK_SQL, NOW_SQL, OPEN_SCOPES_SQL } from "./sql"
 
 type PriceEntry = InferEntityType<typeof OmnibusPriceEntry>
 
@@ -160,12 +160,13 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry }) {
   ): Promise<string[]> {
     const ids = [...new Set(variantIds.filter(Boolean))]
     if (ids.length === 0) return []
-    const entries = await this.omnibusPriceEntryService_.list(
-      { variant_id: ids, region_id: null },
-      { take: null, select: ["currency_code"] },
-      sharedContext
+    const manager = sharedContext.manager as SqlEntityManager
+    const rows = await manager.execute<Array<{ currency_code: string }>>(
+      CURRENCY_CODES_SQL,
+      [ids],
+      "all"
     )
-    return [...new Set(entries.map((entry) => entry.currency_code))].sort()
+    return rows.map((row) => row.currency_code)
   }
 
   /**

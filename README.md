@@ -155,6 +155,7 @@ days, references are labelled `partial_window`.
 | `priceListTypes` | `("sale" \| "override")[]` | both | Price list types that count as public prices. |
 | `maxConcurrentSyncs` | `number` | no limit | Syncs that may wait for or hold locks at once in one process. Set it to `2` with the Postgres locking provider. |
 | `reconcile` | `boolean` | `true` | Run the daily [full sync](#repairing-the-history). |
+| `admin` | `boolean` | `true` | Show the plugin's views in the admin. See [Admin](#admin). |
 
 ## Showing the reference price
 
@@ -275,6 +276,8 @@ details lists each variant per currency:
 - a **History** drawer with the price steps since the start of the window
   of the current price.
 
+![Omnibus prices on the product page](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-product-prices.png)
+
 **Omnibus report.** A page in the admin sidebar lists every variant on sale
 now whose regular price is above the reference, with the amount the
 crossed-out price overstates the reduction by. It happens when a price went
@@ -283,6 +286,8 @@ earlier one. Show the reference price next to the sale, or compute the
 discount from it instead of from the regular price. The page can also start
 a [full sync](#repairing-the-history).
 
+![Omnibus report in the admin](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-report.png)
+
 Both use admin routes you can call yourself:
 
 | Route | Returns |
@@ -290,8 +295,15 @@ Both use admin routes you can call yourself:
 | `GET /admin/omnibus/products/:id` | `{ product_id, window_days, variants: [{ id, title, sku, prices }] }`. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
 | `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many sale prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
 
-`issue` is `"regular_above_reference"` or null. The report reads the whole
-history of each variant on sale, in batches of 200.
+`issue` is `"regular_above_reference"` or null. The report reads each
+variant on sale in batches of 200, and only as much history as its window
+needs.
+
+To hide the views, set `admin: false`. The section on the product page
+disappears and the report page says the views are turned off; the
+"Omnibus" link stays in the sidebar, because Medusa adds admin pages when
+it builds the admin, before it reads plugin options. Both routes above then
+answer `404`. The store route and the price history are not affected.
 
 ## How the reference price is computed
 

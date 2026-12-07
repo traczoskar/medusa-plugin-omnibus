@@ -5,21 +5,8 @@ import type { VariantPriceInsight } from "../../../../../lib/insight"
 import { OMNIBUS_MODULE } from "../../../../../modules/omnibus"
 import type OmnibusModuleService from "../../../../../modules/omnibus/service"
 import { queryOf } from "../../../../../utils/query"
-import { loadInsights } from "../../insights"
-
-export type AdminOmnibusProductVariant = {
-  id: string
-  title: string | null
-  sku: string | null
-  /** One entry per currency with a recorded price, sorted by currency. */
-  prices: Array<VariantPriceInsight & { currency_code: string }>
-}
-
-export type AdminOmnibusProductResponse = {
-  product_id: string
-  window_days: number
-  variants: AdminOmnibusProductVariant[]
-}
+import { assertAdminViews, loadInsights, readSettings } from "../../insights"
+import type { AdminOmnibusProductResponse } from "../../types"
 
 type ProductRow = {
   id: string
@@ -35,6 +22,7 @@ export async function GET(
   req: AuthenticatedMedusaRequest,
   res: MedusaResponse<AdminOmnibusProductResponse>
 ) {
+  await assertAdminViews(req.scope)
   const productId = req.params.id!
   const { data } = await queryOf(req.scope).graph({
     entity: "product",
@@ -49,17 +37,16 @@ export async function GET(
   const variants = product.variants ?? []
   const variantIds = variants.map((variant) => variant.id)
   const omnibus = req.scope.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
-  const { windowDays } = await omnibus.getOptions()
+  const settings = await readSettings(req.scope, new Date())
   const currencies = await omnibus.listCurrencyCodes(variantIds)
-  const now = new Date()
   const byCurrency = new Map<string, Record<string, VariantPriceInsight>>()
   for (const code of currencies) {
-    byCurrency.set(code, await loadInsights(req.scope, variantIds, code, now))
+    byCurrency.set(code, await loadInsights(req.scope, variantIds, code, settings))
   }
 
   res.json({
     product_id: product.id,
-    window_days: windowDays,
+    window_days: settings.windowDays,
     variants: variants.map((variant) => ({
       id: variant.id,
       title: variant.title,

@@ -5,6 +5,8 @@ import { sdk } from "./sdk"
 export type AdminGet<T> = {
   data: T | null
   error: string | null
+  /** HTTP status of the last failed request, if any. */
+  errorStatus: number | null
   loading: boolean
   reload: () => void
 }
@@ -13,6 +15,7 @@ export type AdminGet<T> = {
 export function useAdminGet<T>(path: string): AdminGet<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [errorStatus, setErrorStatus] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [round, setRound] = useState(0)
 
@@ -25,10 +28,13 @@ export function useAdminGet<T>(path: string): AdminGet<T> {
         if (!current) return
         setData(response)
         setError(null)
+        setErrorStatus(null)
       })
       .catch((reason: unknown) => {
         if (!current) return
         setError(reason instanceof Error ? reason.message : String(reason))
+        const status = (reason as { status?: unknown } | null)?.status
+        setErrorStatus(typeof status === "number" ? status : null)
       })
       .finally(() => {
         if (current) setLoading(false)
@@ -39,5 +45,5 @@ export function useAdminGet<T>(path: string): AdminGet<T> {
   }, [path, round])
 
   const reload = useCallback(() => setRound((value) => value + 1), [])
-  return { data, error, loading, reload }
+  return { data, error, errorStatus, loading, reload }
 }

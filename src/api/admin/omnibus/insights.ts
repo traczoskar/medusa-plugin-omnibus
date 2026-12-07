@@ -1,40 +1,58 @@
 import type { MedusaContainer } from "@medusajs/framework/types"
+import { MedusaError } from "@medusajs/framework/utils"
 
-import { insightFromHistory, type VariantPriceInsight } from "../../../lib/insight"
+import { insightFromTimeline, type VariantPriceInsight } from "../../../lib/insight"
+import { readVariants, type ReadSettings } from "../../../lib/read"
 import { OMNIBUS_MODULE } from "../../../modules/omnibus"
 import type OmnibusModuleService from "../../../modules/omnibus/service"
 
-/** Variants whose history is read in one query. */
+/** Variants read in one batch. */
 export const INSIGHT_BATCH_SIZE = 200
 
-export type VariantSummary = {
-  id: string
-  title: string | null
-  sku: string | null
-  product_id: string
-  product_title: string | null
-}
-
 /**
- * Admin view of each variant in one currency, from its whole history of
+ * Admin view of each variant in one currency, from bounded reads of its
  * prices of the whole currency (region prices are left out).
  */
 export async function loadInsights(
   container: MedusaContainer,
   variantIds: readonly string[],
   currencyCode: string,
-  now: Date
+  settings: ReadSettings
 ): Promise<Record<string, VariantPriceInsight>> {
   const omnibus = container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
-  const { timeZone, windowDays } = await omnibus.getOptions()
-  const result: Record<string, VariantPriceInsight> = {}
   const ids = [...new Set(variantIds)]
+  const result: Record<string, VariantPriceInsight> = {}
   for (let start = 0; start < ids.length; start += INSIGHT_BATCH_SIZE) {
-    const batch = ids.slice(start, start + INSIGHT_BATCH_SIZE)
-    const history = await omnibus.listHistory({ variant_ids: batch, currency_code: currencyCode })
-    for (const id of batch) {
-      result[id] = insightFromHistory(history[id] ?? [], currencyCode, { timeZone, windowDays, now })
-    }
+    const batch = await readVariants(
+      {
+        ...settings,
+        variantIds: ids.slice(start, start + INSIGHT_BATCH_SIZE),
+        currencyCode,
+        load: (variant_ids, since) =>
+          omnibus.listHistory({ variant_ids, currency_code: currencyCode, since }),
+      },
+      (points, segments) => insightFromTimeline(points, segments, currencyCode, settings)
+    )
+    Object.assign(result, batch)
   }
   return result
+}
+
+/** Read settings of the plugin's options at `now`. */
+export async function readSettings(container: MedusaContainer, now: Date): Promise<ReadSettings> {
+  const omnibus = container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
+  const { timeZone, windowDays } = await omnibus.getOptions()
+  return { timeZone, windowDays, now }
+}
+
+/** Answers 404 when the admin views are turned off (`admin: false`). */
+export async function assertAdminViews(container: MedusaContainer): Promise<void> {
+  const omnibus = container.resolve<OmnibusModuleService>(OMNIBUS_MODULE)
+  const { admin } = await omnibus.getOptions()
+  if (!admin) {
+    throw new MedusaError(
+      MedusaError.Types.NOT_FOUND,
+      "The Omnibus admin views are turned off in the plugin options (admin: false)"
+    )
+  }
 }
