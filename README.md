@@ -16,7 +16,8 @@ returns that reference price through one store route.
 **At a glance**
 
 - **You get:** the reference price of each variant, labelled
-  `full_window` or `partial_window`.
+  `full_window` or `partial_window`, and the reduction computed from it.
+  Automatic promotions and public codes can count too (opt-in).
 - **Your storefront calls:** `GET /store/omnibus/prices`.
 - **In the admin:** the price history of each product and a report of
   sales whose crossed-out price is above the reference. See
@@ -44,6 +45,7 @@ returns that reference price through one store route.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Showing the reference price](#showing-the-reference-price)
+- [Promotions](#promotions)
 - [Admin](#admin)
 - [How the reference price is computed](#how-the-reference-price-is-computed)
 - [Legal background](#legal-background)
@@ -83,6 +85,11 @@ This plugin keeps the history and computes the reference price for you.
 - Skips prices that are not public: price lists with rules (customer
   groups, sales channels), prices with rules other than a region, and
   quantity tiers.
+- Optionally records automatic promotions and the public codes you list
+  from the Promotions module, so the price includes them like in a cart.
+  See [Promotions](#promotions).
+- Returns the reduction computed from the reference (`discount_percent`,
+  `savings_amount`), never from a crossed-out regular price.
 - Shows the price history, the reference and the sale status of every
   variant on the product page of the admin.
 - Reports every sale whose regular price, the one storefronts usually cross
@@ -156,6 +163,8 @@ days, references are labelled `partial_window`.
 | `maxConcurrentSyncs` | `number` | no limit | Syncs that may wait for or hold locks at once in one process. Set it to `2` with the Postgres locking provider. |
 | `reconcile` | `boolean` | `true` | Run the daily [full sync](#repairing-the-history). |
 | `admin` | `boolean` | `true` | Show the plugin's views in the admin. See [Admin](#admin). |
+| `promotions` | `boolean` | `false` | Record promotions of the Promotions module. See [Promotions](#promotions). |
+| `promotionCodes` | `string[] \| "targeted"` | `[]` | Codes whose promotions count as public. `"targeted"` counts every code promotion that targets products. |
 
 ## Showing the reference price
 
@@ -178,7 +187,12 @@ sales channel.
     "variant_123": {
       "current_amount": 80,
       "as_of": "2026-03-15T09:00:00.000Z",
-      "reference": { "amount": 100, "label": "full_window" }
+      "reference": { "amount": 100, "label": "full_window" },
+      "catalog_amount": 80,
+      "promotions": [],
+      "is_reduction": true,
+      "discount_percent": 20,
+      "savings_amount": 20
     }
   }
 }
@@ -186,11 +200,22 @@ sales channel.
 
 | Field | Description |
 |---|---|
-| `current_amount` | The unit price in effect now, from the history. |
+| `current_amount` | The unit price in effect now, from the history, with recorded promotions. |
 | `as_of` | Start of the step that set the current price, or the `as_of` you asked for. |
 | `reference.amount` | The lowest price customers paid before that step (see below). |
 | `reference.label` | `full_window` or `partial_window` (see below). |
 | `reference` | `null` when no price applied before the step. |
+| `catalog_amount` | The unit price in effect now without promotions: what your price lists set. |
+| `promotions` | Recorded promotions in `current_amount`, in the order Medusa applies them: `{ promotion_id, type, value, from, to }`. Empty unless `promotions` is on. |
+| `is_reduction` | `current_amount` is below `reference.amount` at the currency's precision. |
+| `discount_percent` | The percentage off `reference.amount`, rounded down. `null` when it is not a reduction. |
+| `savings_amount` | The amount off `reference.amount`. `null` when it is not a reduction. |
+
+Compute any "-20%" badge from `discount_percent`, not from a crossed-out
+regular price: the Court of Justice of the EU held in C-330/23 (Aldi Sued,
+2024) that an announced percentage must refer to the prior price.
+`is_reduction` only compares two amounts; it does not know how long ago
+the price dropped. Whether you still announce a reduction is your call.
 
 Only variants of published products in the key's sales channels are
 returned. Other ids are left out.
@@ -235,6 +260,8 @@ type OmnibusPrice = {
   current_amount: number | null
   as_of: string | null
   reference: { amount: number; label: "full_window" | "partial_window" } | null
+  is_reduction: boolean
+  discount_percent: number | null
 }
 
 export function OmnibusNote({
@@ -251,13 +278,86 @@ export function OmnibusNote({
     style: "currency",
     currency: currencyCode.toUpperCase(),
   }).format(omnibus.reference.amount)
-  return <p className="text-small-regular">Lowest price in the 30 days before the reduction: {amount}</p>
+  return (
+    <p className="text-small-regular">
+      {omnibus.is_reduction && `-${omnibus.discount_percent}% `}
+      Lowest price in the 30 days before the reduction: {amount}
+    </p>
+  )
 }
 ```
 
 Medusa v2 stores amounts in the main unit (`100` is 100.00 EUR), so they
 format as they are. Write the wording your country's rules and your shop's
 language call for.
+
+## Promotions
+
+Off by default. With `promotions: true`, the plugin also records the
+promotions of Medusa's Promotions module that lower the price of a product
+for every customer, and applies them on top of the catalog price, like a
+cart does. In the EU, an automatic promotion or a code anyone can use is a
+price reduction like a sale price, so it counts for the 30-day reference.
+
+```ts
+{
+  resolve: "medusa-plugin-omnibus",
+  options: {
+    timeZone: "Europe/Berlin",
+    promotions: true,
+    // Codes you publish (in a banner, a newsletter, on the product page).
+    promotionCodes: ["WINTER10"],
+  },
+}
+```
+
+What counts:
+
+- active automatic promotions;
+- active promotions whose code is in `promotionCodes`. With
+  `promotionCodes: "targeted"`, every code promotion that targets products
+  counts, which is how some regulators read codes shown next to products;
+- percentage discounts on products or on the whole order, and fixed amounts
+  per unit (`allocation: each`) in the currency of the prices;
+- target rules on products, categories, collections, types and tags, with
+  the operators `eq`, `in` and `ne`, evaluated like Medusa does. A product
+  that is not discountable never gets a promotion.
+
+What is left out, because the discount depends on the cart or the customer:
+
+| Reason | Promotion |
+|---|---|
+| `code` | A code that `promotionCodes` does not list. |
+| `cart_rules` | Rules on the customer group, region, country, sales channel or cart totals. |
+| `buyget` | Buy X get Y. |
+| `shipping` | A discount on shipping. |
+| `fixed_across` | A fixed amount spread across the cart (`allocation: across`). |
+| `once` | A discount applied once per cart. |
+| `target_rules` | A target rule the plugin cannot evaluate, such as a numeric operator. |
+| `fixed_tax` | A fixed amount whose tax setting differs from the prices of its currency. |
+| `used_up` | Its limit or its campaign's budget is used up. |
+
+How it is recorded:
+
+- A promotion row runs from its campaign's `starts_at` to its `ends_at`,
+  but never starts before the sync that records it: nobody paid the price
+  before the promotion existed.
+- Several promotions stack in Medusa's order: the higher value first, each
+  taking from what the previous ones left. The result is rounded once to
+  the currency's minor unit.
+- Promotions follow events: a promotion or campaign created, changed or
+  deleted, and products whose categories, collection, type or tags change.
+  Medusa emits no event when a campaign starts or ends (the dates are in
+  the rows already) or when a budget is used up; the daily full sync ends
+  the rows of a used-up promotion.
+- Turning `promotions` off stops reading the rows; turning it on again
+  records the current promotions at the next event or full sync. Run
+  `POST /admin/omnibus/reconcile` after you turn it on.
+
+The admin's Omnibus page lists every active promotion that may count, with
+its status and the reason it is left out, also while `promotions` is off,
+so you can check before you turn it on. It warns when promotions would
+count but the option is off.
 
 ## Admin
 
@@ -279,7 +379,8 @@ details lists each variant per currency:
 ![Omnibus prices on the product page](https://raw.githubusercontent.com/traczoskar/medusa-plugin-omnibus/main/docs/admin-product-prices.png)
 
 **Omnibus report.** A page in the admin sidebar lists every variant on sale
-now whose regular price is above the reference, with the amount the
+now (through a sale price list or a recorded promotion) whose regular price
+is above the reference, with the amount the
 crossed-out price overstates the reduction by. It happens when a price went
 up shortly before a sale, or when a sale is resumed within the window of an
 earlier one. Show the reference price next to the sale, or compute the
@@ -293,7 +394,8 @@ Both use admin routes you can call yourself:
 | Route | Returns |
 |---|---|
 | `GET /admin/omnibus/products/:id` | `{ product_id, window_days, variants: [{ id, title, sku, prices }] }`. Each price has `currency_code`, `current_amount`, `regular_amount`, `reference`, `as_of`, `on_sale`, `issue` and `steps`. |
-| `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many sale prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
+| `GET /admin/omnibus/report?currency_code=` | `{ checked, issues }`: how many reduced prices were checked, and those whose regular price is above the reference. `currency_code` is optional. |
+| `GET /admin/omnibus/promotions` | `{ enabled, promotion_codes, promotions }`: each active promotion that may count, with `recorded` and the `skip` reason (see [Promotions](#promotions)). |
 
 `issue` is `"regular_above_reference"` or null. The report reads each
 variant on sale in batches of 200, and only as much history as its window
@@ -379,6 +481,10 @@ Every input field is optional; pass what changed:
 | `price_list_ids` | Price lists that were created, changed or deleted. |
 | `price_list_prices` | `[{ price_list_id, price_set_ids }]`: prices added to, changed in or removed from a price list. |
 
+For promotions changed outside Medusa's workflows, run
+`recordPromotionHistoryWorkflow` with `promotion_ids`, `campaign_ids` or
+`product_ids`.
+
 ## Repairing the history
 
 A full sync records the current price of every variant and price list
@@ -420,6 +526,9 @@ const history = await omnibus.listHistory({ variant_ids: ["variant_123"], curren
 | `listRecordedVariantIds(product_ids)` | Variants of those products with a price in effect now or later. |
 | `listOpenHistoryIds()` | `{ variant_ids, price_list_ids }` with a price in effect now or later. |
 | `getOptions()` | The options with defaults applied. |
+| `listPromotionHistory({ product_ids, since? })` | Recorded promotion rows per product, oldest first. |
+| `listOpenPromotionIds(product_ids?)` | Promotions with a row in effect now or later. |
+| `listPromotedProductIds(currency_code?)` | Products with a promotion row in effect now. |
 | `syncHistory(scopes, desired)` | The writer behind the workflow. The caller must hold the scopes' locks while it reads `desired` and calls it. Use `recordPriceHistoryWorkflow` instead. |
 
 The module also has the CRUD methods Medusa generates for every module
@@ -473,6 +582,12 @@ the next full sync, repairs the history. To repair it at once, call
   its variants can leave that variant with one open list row until the list
   syncs again or the next full sync.
 - Prices from before the installation are unknown to the plugin.
+- Promotions for a region, a sales channel or a customer group are not
+  recorded yet. They may come in a later version.
+- A promotion the plugin leaves out still takes part in Medusa's stacking
+  in a real cart. When a cart also gets such a promotion with a higher
+  value, the recorded promotions after it take from a smaller remainder,
+  so that customer pays less than `current_amount`.
 
 ## FAQ
 
@@ -510,8 +625,8 @@ Yes, with a shared locking provider. See [Concurrency and
 deployment](#concurrency-and-deployment).
 
 **Can I remove the plugin?**
-Remove it from `medusa-config.ts`. The `omnibus_price_entry` table stays
-in your database until you drop it.
+Remove it from `medusa-config.ts`. The `omnibus_price_entry` and
+`omnibus_promotion_entry` tables stay in your database until you drop them.
 
 ## Development
 

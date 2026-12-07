@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/). Until 1.0.0, a minor
 version may change the public API.
 
+## [0.3.0] - 2026-12-07
+
+### Added
+
+- Promotions (opt-in, option `promotions`): automatic promotions and the
+  public codes listed in `promotionCodes` (or every code that targets
+  products, `"targeted"`) are recorded per product and applied on top of
+  the catalog price in Medusa's order. Promotions that depend on the cart
+  or the customer are left out. See the README.
+- New table `omnibus_promotion_entry` (migration
+  `Migration20261207141646`).
+- Store route fields `catalog_amount`, `promotions`, `is_reduction`,
+  `discount_percent` (rounded down) and `savings_amount`. The reduction is
+  computed from the reference, also without promotions.
+- Admin route `GET /admin/omnibus/promotions` and a Promotions section on
+  the Omnibus page with the reason each promotion is left out, and a
+  warning when promotions would count but the option is off.
+- Workflow `recordPromotionHistoryWorkflow`, module methods
+  `listPromotionHistory`, `listOpenPromotionIds` and
+  `listPromotedProductIds`.
+
+### Changed
+
+- The product widget shows the promotions in the price now, and the
+  report also checks variants reduced by a recorded promotion.
+- The daily full sync also records promotions when the option is on.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
@@ -74,6 +101,7 @@ First release.
   `maxConcurrentSyncs` and `reconcile`.
 - TypeScript declarations.
 
+[0.3.0]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/traczoskar/medusa-plugin-omnibus/compare/v0.1.0...v0.1.1

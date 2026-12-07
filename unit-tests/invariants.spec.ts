@@ -342,7 +342,7 @@ describe("read invariants", () => {
     )
   })
 
-  it("N8: with promotions, reading the recent history first gives the result of the whole history", async () => {
+  it("N9: with promotions, reading the recent history first gives the result of the whole history", async () => {
     const promotionArb: fc.Arbitrary<PromotionPoint> = fc
       .record({
         id: fc.constantFrom("promo_a", "promo_b"),

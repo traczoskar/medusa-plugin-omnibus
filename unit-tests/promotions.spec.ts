@@ -166,7 +166,7 @@ describe("effectiveTimeline with promotions", () => {
     })
   })
 
-  it("P10: a promotion in one currency leaves the others alone", () => {
+  it("P9: a promotion in one currency leaves the others alone", () => {
     const rows = [point(100, "2026-09-01T00:00:00Z")]
     const promotions = [promo(10, "2026-11-27T00:00:00Z", null, { type: "fixed", currency_code: "usd" })]
     expect(effectiveTimeline(rows, "eur", promotions).map((segment) => segment.amount)).toEqual([100])
