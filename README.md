@@ -316,7 +316,9 @@ What counts:
 - active automatic promotions;
 - active promotions whose code is in `promotionCodes`. With
   `promotionCodes: "targeted"`, every code promotion that targets products
-  counts, which is how some regulators read codes shown next to products;
+  counts, which is how some regulators read codes shown next to products.
+  That includes codes you send to a few customers only: use it only when
+  every such code is public, and list the codes otherwise;
 - percentage discounts on products or on the whole order, and fixed amounts
   per unit (`allocation: each`) in the currency of the prices;
 - target rules on products, categories, collections, types and tags, with
@@ -347,12 +349,17 @@ How it is recorded:
   the currency's minor unit.
 - Promotions follow events: a promotion or campaign created, changed or
   deleted, and products whose categories, collection, type or tags change.
-  Medusa emits no event when a campaign starts or ends (the dates are in
-  the rows already) or when a budget is used up; the daily full sync ends
-  the rows of a used-up promotion.
-- Turning `promotions` off stops reading the rows; turning it on again
-  records the current promotions at the next event or full sync. Run
-  `POST /admin/omnibus/reconcile` after you turn it on.
+  Medusa emits no event when a campaign starts or ends; the dates are in
+  the rows already.
+- A promotion's limit or its campaign's budget is used up by an order,
+  without a promotion event. On `order.placed` the plugin ends the rows of
+  the promotions of that order that are used up, and the daily full sync
+  catches any it missed.
+- Turning `promotions` off stops reading the rows, and the next full sync
+  ends the open ones, so the history shows when the promotions stopped
+  counting. Turning it on again records the current promotions at the next
+  event or full sync. Call `POST /admin/omnibus/reconcile` after you change
+  the option to do it at once.
 
 The admin's Omnibus page lists every active promotion that may count, with
 its status and the reason it is left out, also while `promotions` is off,
@@ -497,9 +504,9 @@ twice, so it is safe to run at any time. It runs:
   `false`. Like every Medusa scheduled job, it runs in a worker or shared
   instance;
 - when an admin calls `POST /admin/omnibus/reconcile`. The route starts the
-  sync in the background and answers `202` with `{ "status": "started" }`,
-  or `{ "status": "already_running" }` when one already runs in that
-  process.
+  sync of prices and then of promotions in the background and answers
+  `202` with `{ "status": "started" }`, or `{ "status": "already_running" }`
+  when one already runs in that process.
 
 Variants sync in batches of 200 and price lists one at a time. A batch
 that fails is logged and the rest go on. If the ids cannot be read at all

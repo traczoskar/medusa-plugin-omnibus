@@ -116,6 +116,17 @@ export type PromotionDiscount = {
 }
 
 /**
+ * A recorded promotion discount on one product, half-open like a price row.
+ * `currency_code: null` applies in every currency (a percentage without a
+ * currency); otherwise only in that currency.
+ */
+export type PromotionPoint = PromotionDiscount & {
+  currency_code: string | null
+  valid_from: Date
+  valid_to: Date | null
+}
+
+/**
  * Medusa's order: the higher `value` first, then the promotion id so the
  * result never depends on the order rows were read in.
  */
@@ -182,6 +193,8 @@ export type CatalogPromotion = {
 /**
  * Why the plugin leaves a promotion out of the history:
  *
+ * - `inactive`: its status is not `active`;
+ * - `used_up`: its limit or its campaign's spend or usage budget is used up;
  * - `code`: applied with a code that `promotionCodes` does not list;
  * - `buyget`: a buy-get offer, which depends on what else is in the cart;
  * - `shipping`: a discount on shipping, not on a product;
@@ -194,6 +207,8 @@ export type CatalogPromotion = {
  * - `no_value`: the promotion has no application method or value.
  */
 export type PromotionSkipReason =
+  | "inactive"
+  | "used_up"
   | "code"
   | "buyget"
   | "shipping"
@@ -210,11 +225,22 @@ export type PromotionVerdict =
 
 export type PromotionSettings = {
   promotionCodes: readonly string[] | "targeted"
-  /**
-   * Whether the prices of a currency include tax, from Medusa's price
-   * preferences. Null when unknown.
-   */
-  taxInclusive: (currencyCode: string) => boolean | null
+  /** Whether the prices of a currency include tax, from Medusa's price preferences. */
+  taxInclusive: (currencyCode: string) => boolean
+}
+
+/**
+ * Settings from the plugin options and the tax setting of each currency's
+ * price preference. Like Medusa, a currency without one excludes tax.
+ */
+export function promotionSettings(
+  promotionCodes: PromotionSettings["promotionCodes"],
+  taxInclusiveByCurrency: ReadonlyMap<string, boolean>
+): PromotionSettings {
+  return {
+    promotionCodes,
+    taxInclusive: (currencyCode) => taxInclusiveByCurrency.get(currencyCode) ?? false,
+  }
 }
 
 function isPublicCode(promotion: CatalogPromotion, settings: PromotionSettings): boolean {
@@ -228,14 +254,23 @@ function isPublicCode(promotion: CatalogPromotion, settings: PromotionSettings):
 }
 
 /**
- * Whether a promotion lowers the unit price of its products for every
- * customer, so it counts as a public price reduction the history records.
- * Independent of its status and dates: those decide when it applies.
+ * Whether the history records a promotion: it lowers the unit price of its
+ * products for every customer, it is active and it has budget left. Its
+ * dates decide when it applies.
  */
-export function promotionVerdict(
+export function promotionDecision(
   promotion: CatalogPromotion,
   settings: PromotionSettings
 ): PromotionVerdict {
+  const verdict = promotionKind(promotion, settings)
+  if (!verdict.recorded) return verdict
+  if (promotion.status !== "active") return { recorded: false, reason: "inactive" }
+  if (!promotionHasBudget(promotion)) return { recorded: false, reason: "used_up" }
+  return verdict
+}
+
+/** Whether the discount of one unit is the same for every customer and cart. */
+function promotionKind(promotion: CatalogPromotion, settings: PromotionSettings): PromotionVerdict {
   const method = promotion.application_method
   if (!method || method.value === null || method.value <= 0) {
     return { recorded: false, reason: "no_value" }
@@ -275,7 +310,7 @@ export function promotionVerdict(
  * Whether a promotion can still be used: its own limit and its campaign's
  * spend or usage budget are not used up. Budgets per customer never end it.
  */
-export function promotionHasBudget(promotion: CatalogPromotion): boolean {
+function promotionHasBudget(promotion: CatalogPromotion): boolean {
   if (promotion.limit !== null && (promotion.used ?? 0) >= promotion.limit) return false
   const budget = promotion.campaign?.budget
   if (budget && (budget.type === "spend" || budget.type === "usage") && budget.limit !== null) {
@@ -301,25 +336,18 @@ export type PromotionKey = {
   product_id: string
 }
 
-export type DesiredPromotionRow = PromotionKey & {
-  /** Kept so the rows of a deleted campaign can still be found. */
-  campaign_id: string | null
-  code: string | null
-  currency_code: string | null
-  type: PromotionDiscount["type"]
-  value: number
+type PromotionRowFields = PromotionKey &
+  Omit<PromotionPoint, "promotion_id"> & {
+    /** Kept so the rows of a deleted campaign can still be found. */
+    campaign_id: string | null
+  }
+
+/** `valid_from: null` means from the sync on. */
+export type DesiredPromotionRow = Omit<PromotionRowFields, "valid_from"> & {
   valid_from: Date | null
-  valid_to: Date | null
 }
 
-export type StoredPromotionRow = PromotionKey & {
-  id: string
-  currency_code: string | null
-  type: PromotionDiscount["type"]
-  value: number
-  valid_from: Date
-  valid_to: Date | null
-}
+export type StoredPromotionRow = PromotionRowFields & { id: string }
 
 export function promotionKeyOf(key: PromotionKey): string {
   return `${key.promotion_id}|${key.product_id}`
@@ -327,8 +355,8 @@ export function promotionKeyOf(key: PromotionKey): string {
 
 /**
  * The rows a promotion should have: one per product it applies to, over its
- * interval. A promotion that is missing, not active, used up or not recorded
- * (see `promotionVerdict`) wants none, so its rows stop applying.
+ * interval. A promotion that is missing or not recorded (see
+ * `promotionDecision`) wants none, so its rows stop applying.
  */
 export function desiredPromotionRows(args: {
   promotion: CatalogPromotion | null
@@ -336,8 +364,8 @@ export function desiredPromotionRows(args: {
   settings: PromotionSettings
 }): DesiredPromotionRow[] {
   const { promotion } = args
-  if (!promotion || promotion.status !== "active" || !promotionHasBudget(promotion)) return []
-  const verdict = promotionVerdict(promotion, args.settings)
+  if (!promotion) return []
+  const verdict = promotionDecision(promotion, args.settings)
   if (!verdict.recorded) return []
   const rules = promotion.application_method?.target_rules ?? []
   const interval = promotionInterval(promotion)
@@ -347,7 +375,6 @@ export function desiredPromotionRows(args: {
       promotion_id: promotion.id,
       product_id: product.id,
       campaign_id: promotion.campaign?.id ?? null,
-      code: promotion.code,
       currency_code: verdict.currency_code,
       type: verdict.discount.type,
       value: verdict.discount.value,
@@ -355,12 +382,13 @@ export function desiredPromotionRows(args: {
     }))
 }
 
-/** Whether a stored row already holds the discount a desired row wants. */
+/** Whether a stored row already holds the discount and campaign a desired row wants. */
 export function samePromotionDiscount(
-  row: Pick<StoredPromotionRow, "currency_code" | "type" | "value">,
-  target: Pick<DesiredPromotionRow, "currency_code" | "type" | "value">
+  row: Pick<StoredPromotionRow, "campaign_id" | "currency_code" | "type" | "value">,
+  target: Pick<DesiredPromotionRow, "campaign_id" | "currency_code" | "type" | "value">
 ): boolean {
   return (
+    row.campaign_id === target.campaign_id &&
     row.currency_code === target.currency_code &&
     row.type === target.type &&
     Math.abs(row.value - target.value) < 1e-9

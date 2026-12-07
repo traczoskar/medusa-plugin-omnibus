@@ -22,6 +22,8 @@ version may change the public API.
 - Admin route `GET /admin/omnibus/promotions` and a Promotions section on
   the Omnibus page with the reason each promotion is left out, and a
   warning when promotions would count but the option is off.
+- A subscriber to `order.placed` that ends the rows of promotions whose
+  limit or campaign budget the order used up.
 - Workflow `recordPromotionHistoryWorkflow`, module methods
   `listPromotionHistory`, `listOpenPromotionIds` and
   `listPromotedProductIds`.
@@ -30,7 +32,10 @@ version may change the public API.
 
 - The product widget shows the promotions in the price now, and the
   report also checks variants reduced by a recorded promotion.
-- The daily full sync also records promotions when the option is on.
+- The daily full sync and `POST /admin/omnibus/reconcile` also record
+  promotions when the option is on, and end the open promotion rows when
+  it is off. A failure of the prices part no longer stops the promotions
+  part.
 
 ## [0.2.0] - 2026-12-07
 

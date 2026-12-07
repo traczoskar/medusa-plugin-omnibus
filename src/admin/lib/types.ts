@@ -2,9 +2,9 @@
 export type {
   AdminOmnibusProductResponse as ProductResponse,
   AdminOmnibusPromotion as Promotion,
-  AdminOmnibusPromotionSkip as PromotionSkip,
   AdminOmnibusPromotionsResponse as PromotionsResponse,
   AdminOmnibusReportIssue as ReportIssue,
   AdminOmnibusReportResponse as ReportResponse,
   AdminOmnibusVariantPrice as VariantPrice,
+  PromotionSkipReason as PromotionSkip,
 } from "../../api/admin/omnibus/types"

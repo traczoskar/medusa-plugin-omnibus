@@ -1,10 +1,10 @@
 import { covers } from "./interval"
 import { sameMoney } from "./money"
+import { promotionScopesOwn, type PromotionScope } from "./promotion-scopes"
 import {
   promotionKeyOf,
   samePromotionDiscount,
   type DesiredPromotionRow,
-  type PromotionKey,
   type StoredPromotionRow,
 } from "./promotions"
 import {
@@ -159,37 +159,40 @@ export function planRows<R extends TimedRow, D extends WantedRow>(args: {
 }
 
 /**
- * Plans a sync of several scopes. Each owned key is planned once against its
- * desired row; desired rows outside every scope are ignored.
+ * Plans every key the scopes own once, against its desired row (see
+ * `planRows`). Rows and desired rows the scopes do not own are ignored.
  */
-export function planScopes(args: {
-  scopes: readonly HistoryScope[]
-  rows: readonly StoredRow[]
-  desired: readonly DesiredRow[]
+export function planOwned<K, R extends TimedRow & K, D extends WantedRow & K>(args: {
+  rows: readonly R[]
+  desired: readonly D[]
   now: Date
-}): HistoryChanges {
-  const owned = scopesOwn(args.scopes)
-
-  const rowsByKey = new Map<string, StoredRow[]>()
+  owns: (key: K) => boolean
+  keyOf: (key: K) => string
+  same: (row: R, target: Started<D>) => boolean
+}): HistoryChanges<Started<D>> {
+  const { owns, keyOf } = args
+  const rowsByKey = new Map<string, R[]>()
   for (const row of args.rows) {
-    if (!owned(row)) continue
+    if (!owns(row)) continue
     const key = keyOf(row)
     const keyRows = rowsByKey.get(key)
     if (keyRows) keyRows.push(row)
     else rowsByKey.set(key, [row])
   }
-  const desiredByKey = new Map<string, DesiredRow>()
+  const desiredByKey = new Map<string, D>()
   for (const row of args.desired) {
-    if (owned(row)) desiredByKey.set(keyOf(row), row)
+    if (owns(row)) desiredByKey.set(keyOf(row), row)
   }
 
-  const changes = emptyChanges()
+  const changes = emptyChanges<Started<D>>()
   const keys = [...new Set([...rowsByKey.keys(), ...desiredByKey.keys()])].sort()
   for (const key of keys) {
-    const rows = rowsByKey.get(key) ?? []
-    const desired = desiredByKey.get(key) ?? null
-    const currencyCode = desired?.currency_code ?? rows[0]?.currency_code ?? ""
-    const planned = planKey({ rows, desired, now: args.now, currencyCode })
+    const planned = planRows({
+      rows: rowsByKey.get(key) ?? [],
+      desired: desiredByKey.get(key) ?? null,
+      now: args.now,
+      same: args.same,
+    })
     changes.drop.push(...planned.drop)
     changes.end.push(...planned.end)
     changes.extend.push(...planned.extend)
@@ -198,58 +201,32 @@ export function planScopes(args: {
   return changes
 }
 
-/**
- * The promotion rows one sync owns: every row of a promotion, or only the
- * rows of `product_ids`.
- */
-export type PromotionScope = { promotion_id: string; product_ids: string[] | null }
+/** Plans a price sync of several scopes (see `planOwned`). */
+export function planScopes(args: {
+  scopes: readonly HistoryScope[]
+  rows: readonly StoredRow[]
+  desired: readonly DesiredRow[]
+  now: Date
+}): HistoryChanges {
+  return planOwned({
+    ...args,
+    owns: scopesOwn(args.scopes),
+    keyOf,
+    same: (row, target) => samePrice(row, target, target.currency_code),
+  })
+}
 
-/**
- * Plans promotion rows like `planScopes` plans prices: each owned key (one
- * promotion, one product) gets exactly its desired row from `now` on.
- */
+/** Plans a promotion sync of several scopes (see `planOwned`). */
 export function planPromotionScopes(args: {
   scopes: readonly PromotionScope[]
   rows: readonly StoredPromotionRow[]
   desired: readonly DesiredPromotionRow[]
   now: Date
 }): HistoryChanges<Started<DesiredPromotionRow>> {
-  const owned = new Map<string, Set<string> | null>()
-  for (const scope of args.scopes) {
-    const known = owned.get(scope.promotion_id)
-    if (known === null || scope.product_ids === null) owned.set(scope.promotion_id, null)
-    else owned.set(scope.promotion_id, new Set([...(known ?? []), ...scope.product_ids]))
-  }
-  const owns = (key: PromotionKey) => {
-    if (!owned.has(key.promotion_id)) return false
-    const products = owned.get(key.promotion_id)
-    return products === null || products!.has(key.product_id)
-  }
-
-  const rowsByKey = new Map<string, StoredPromotionRow[]>()
-  for (const row of args.rows) {
-    if (!owns(row)) continue
-    const key = promotionKeyOf(row)
-    rowsByKey.set(key, [...(rowsByKey.get(key) ?? []), row])
-  }
-  const desiredByKey = new Map<string, DesiredPromotionRow>()
-  for (const row of args.desired) {
-    if (owns(row)) desiredByKey.set(promotionKeyOf(row), row)
-  }
-
-  const changes = emptyChanges<Started<DesiredPromotionRow>>()
-  const keys = [...new Set([...rowsByKey.keys(), ...desiredByKey.keys()])].sort()
-  for (const key of keys) {
-    const planned = planRows({
-      rows: rowsByKey.get(key) ?? [],
-      desired: desiredByKey.get(key) ?? null,
-      now: args.now,
-      same: samePromotionDiscount,
-    })
-    changes.drop.push(...planned.drop)
-    changes.end.push(...planned.end)
-    changes.extend.push(...planned.extend)
-    changes.create.push(...planned.create)
-  }
-  return changes
+  return planOwned({
+    ...args,
+    owns: promotionScopesOwn(args.scopes),
+    keyOf: promotionKeyOf,
+    same: samePromotionDiscount,
+  })
 }

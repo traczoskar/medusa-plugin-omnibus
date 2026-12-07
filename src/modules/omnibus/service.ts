@@ -13,9 +13,12 @@ import {
   planPromotionScopes,
   planScopes,
   type HistoryChanges,
-  type PromotionScope,
-  type Started,
 } from "../../lib/plan"
+import {
+  ownedPromotionRowsFilter,
+  promotionLockKeys,
+  type PromotionScope,
+} from "../../lib/promotion-scopes"
 import type { DesiredPromotionRow, StoredPromotionRow } from "../../lib/promotions"
 import type { PromotionPoint } from "../../lib/timeline"
 import {
@@ -95,14 +98,34 @@ function toStoredPromotionRow(entry: PromotionEntry): StoredPromotionRow {
   return {
     id: entry.id,
     product_id: entry.product_id,
+    campaign_id: entry.campaign_id,
     ...toPromotionPoint(entry),
   }
 }
 
-/** Lock names of promotion syncs, in the namespace of `lockKeys`. */
-function promotionLockKeys(scopes: readonly PromotionScope[]): string[] {
-  return [...new Set(scopes.map((scope) => `medusa-plugin-omnibus:promotion:${scope.promotion_id}`))].sort()
+/** The part of a history table's internal service a sync uses. */
+type HistoryTable<Entry, Created> = {
+  list(
+    filters: Record<string, unknown>,
+    config: { take: null },
+    sharedContext: Context
+  ): Promise<Entry[]>
+  softDelete(ids: string[], sharedContext: Context): Promise<unknown>
+  update(data: Array<{ id: string; valid_to: Date | null }>, sharedContext: Context): Promise<unknown>
+  create(data: Created[], sharedContext: Context): Promise<unknown>
 }
+
+/** How one sync reads and plans a history table (see `syncTable_`). */
+type TableSync<Entry, Row, Created> = {
+  table: HistoryTable<Entry, Created>
+  lockKeys: string[]
+  /** Every row the sync owns, in the syntax of Medusa's module services. */
+  owned: Record<string, unknown>
+  toRow: (entry: Entry) => Row
+  plan: (rows: Row[], now: Date) => HistoryChanges<Created>
+}
+
+const NO_CHANGES: HistorySyncResult = { dropped: 0, ended: 0, extended: 0, created: 0 }
 
 function toStoredRow(entry: PriceEntry): StoredRow {
   return {
@@ -403,47 +426,17 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
     desired: DesiredPromotionRow[],
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
-    if (scopes.length === 0) return { dropped: 0, ended: 0, extended: 0, created: 0 }
-    const manager = sharedContext.transactionManager as SqlEntityManager
-    await manager.execute(LOCK_SQL, [promotionLockKeys(scopes)], "all")
-    const now = await this.currentTime(manager)
-    const entries = await this.omnibusPromotionEntryService_.list(
+    if (scopes.length === 0) return NO_CHANGES
+    return await this.syncTable_(
       {
-        promotion_id: [...new Set(scopes.map((scope) => scope.promotion_id))],
-        $or: [{ valid_to: null }, { valid_to: { $gt: now } }],
+        table: this.omnibusPromotionEntryService_,
+        lockKeys: promotionLockKeys(scopes.map((scope) => scope.promotion_id)),
+        owned: ownedPromotionRowsFilter(scopes),
+        toRow: toStoredPromotionRow,
+        plan: (rows, now) => planPromotionScopes({ scopes, rows, desired, now }),
       },
-      { take: null },
       sharedContext
     )
-    const changes = planPromotionScopes({
-      scopes,
-      rows: entries.map(toStoredPromotionRow),
-      desired,
-      now,
-    })
-    await this.writePromotionChanges_(changes, sharedContext)
-    return {
-      dropped: changes.drop.length,
-      ended: changes.end.length,
-      extended: changes.extend.length,
-      created: changes.create.length,
-    }
-  }
-
-  /** Like `writeChanges_`: rows that stop applying are flushed before any row opens. */
-  @InjectTransactionManager()
-  protected async writePromotionChanges_(
-    changes: HistoryChanges<Started<DesiredPromotionRow>>,
-    @MedusaContext() sharedContext: Context = {}
-  ): Promise<void> {
-    if (isEmptyChanges(changes)) return
-    const manager = sharedContext.transactionManager as SqlEntityManager
-    const entries = this.omnibusPromotionEntryService_
-    if (changes.drop.length > 0) await entries.softDelete(changes.drop, sharedContext)
-    if (changes.end.length > 0) await entries.update(changes.end, sharedContext)
-    await manager.flush()
-    if (changes.extend.length > 0) await entries.update(changes.extend, sharedContext)
-    if (changes.create.length > 0) await entries.create(changes.create, sharedContext)
   }
 
   /**
@@ -462,29 +455,39 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
     @MedusaContext() sharedContext: Context = {}
   ): Promise<HistorySyncResult> {
     const owned = mergeScopes(scopes)
-    if (owned.length === 0) return { dropped: 0, ended: 0, extended: 0, created: 0 }
-
-    const manager = sharedContext.transactionManager as SqlEntityManager
-    await manager.execute(LOCK_SQL, [lockKeys(owned)], "all")
-    const now = await this.currentTime(manager)
-    // Rows that ended by now never change (N5), so only the rest are read.
-    const entries = await this.omnibusPriceEntryService_.list(
+    if (owned.length === 0) return NO_CHANGES
+    return await this.syncTable_(
       {
-        $and: [
-          ownedRowsFilter(owned),
-          { $or: [{ valid_to: null }, { valid_to: { $gt: now } }] },
-        ],
+        table: this.omnibusPriceEntryService_,
+        lockKeys: lockKeys(owned),
+        owned: ownedRowsFilter(owned),
+        toRow: toStoredRow,
+        plan: (rows, now) => planScopes({ scopes: owned, rows, desired, now }),
       },
+      sharedContext
+    )
+  }
+
+  /**
+   * Takes the advisory locks, reads the rows the sync owns that apply now or
+   * later (rows that ended never change, N5), plans and writes. Runs in the
+   * caller's transaction.
+   */
+  @InjectTransactionManager()
+  protected async syncTable_<Entry, Row, Created>(
+    sync: TableSync<Entry, Row, Created>,
+    @MedusaContext() sharedContext: Context = {}
+  ): Promise<HistorySyncResult> {
+    const manager = sharedContext.transactionManager as SqlEntityManager
+    await manager.execute(LOCK_SQL, [sync.lockKeys], "all")
+    const now = await this.currentTime(manager)
+    const entries = await sync.table.list(
+      { $and: [sync.owned, { $or: [{ valid_to: null }, { valid_to: { $gt: now } }] }] },
       { take: null },
       sharedContext
     )
-    const changes = planScopes({
-      scopes: owned,
-      rows: entries.map(toStoredRow),
-      desired,
-      now,
-    })
-    await this.writeChanges_(changes, sharedContext)
+    const changes = sync.plan(entries.map(sync.toRow), now)
+    await this.writeChanges_(sync.table, changes, sharedContext)
     return {
       dropped: changes.drop.length,
       ended: changes.end.length,
@@ -499,18 +502,18 @@ class OmnibusModuleService extends MedusaService({ OmnibusPriceEntry, OmnibusPro
    * flushed before any row opens.
    */
   @InjectTransactionManager()
-  protected async writeChanges_(
-    changes: HistoryChanges,
+  protected async writeChanges_<Created>(
+    table: HistoryTable<unknown, Created>,
+    changes: HistoryChanges<Created>,
     @MedusaContext() sharedContext: Context = {}
   ): Promise<void> {
     if (isEmptyChanges(changes)) return
     const manager = sharedContext.transactionManager as SqlEntityManager
-    const entries = this.omnibusPriceEntryService_
-    if (changes.drop.length > 0) await entries.softDelete(changes.drop, sharedContext)
-    if (changes.end.length > 0) await entries.update(changes.end, sharedContext)
+    if (changes.drop.length > 0) await table.softDelete(changes.drop, sharedContext)
+    if (changes.end.length > 0) await table.update(changes.end, sharedContext)
     await manager.flush()
-    if (changes.extend.length > 0) await entries.update(changes.extend, sharedContext)
-    if (changes.create.length > 0) await entries.create(changes.create, sharedContext)
+    if (changes.extend.length > 0) await table.update(changes.extend, sharedContext)
+    if (changes.create.length > 0) await table.create(changes.create, sharedContext)
   }
 }
 

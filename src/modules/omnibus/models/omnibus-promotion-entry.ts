@@ -14,7 +14,6 @@ const OmnibusPromotionEntry = model
     id: model.id({ prefix: "ompromo" }).primaryKey(),
     promotion_id: model.text(),
     campaign_id: model.text().nullable(),
-    code: model.text().nullable(),
     product_id: model.text(),
     currency_code: model.text().nullable(),
     type: model.enum(["percentage", "fixed"]),
@@ -36,6 +35,10 @@ const OmnibusPromotionEntry = model
     {
       name: "IDX_omnibus_promotion_entry_promotion",
       on: ["promotion_id"],
+    },
+    {
+      name: "IDX_omnibus_promotion_entry_campaign",
+      on: ["campaign_id"],
     },
   ])
 

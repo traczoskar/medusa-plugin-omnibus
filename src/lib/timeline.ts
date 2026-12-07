@@ -1,18 +1,9 @@
 import { covers, endTime } from "./interval"
 import { sameMoney } from "./money"
-import { applyPromotions, type PromotionDiscount } from "./promotions"
+import { applyPromotions, type PromotionPoint } from "./promotions"
 import type { HistoryPoint } from "./types"
 
-/**
- * A recorded promotion discount on one product, half-open like a price row.
- * `currency_code: null` applies in every currency (a percentage without a
- * currency); otherwise only in that currency.
- */
-export type PromotionPoint = PromotionDiscount & {
-  currency_code: string | null
-  valid_from: Date
-  valid_to: Date | null
-}
+export type { PromotionPoint } from "./promotions"
 
 /** A stretch of time with one effective unit price. `to: null` has no end. */
 export type PriceSegment = {

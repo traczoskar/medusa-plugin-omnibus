@@ -45,12 +45,6 @@ export type AdminOmnibusReportResponse = {
   issues: AdminOmnibusReportIssue[]
 }
 
-/**
- * Why an active promotion has no rows: a `PromotionSkipReason`, or
- * `used_up` when its limit or its campaign's budget is used up.
- */
-export type AdminOmnibusPromotionSkip = PromotionSkipReason | "used_up"
-
 export type AdminOmnibusPromotion = {
   id: string
   code: string | null
@@ -58,10 +52,10 @@ export type AdminOmnibusPromotion = {
   campaign_id: string | null
   starts_at: string | null
   ends_at: string | null
-  /** The history records the promotion. False while `promotions` is off. */
+  /** The history has a row of the promotion in effect now or later. */
   recorded: boolean
   /** Why the history leaves it out, whatever `promotions` is set to. Null when it counts. */
-  skip: AdminOmnibusPromotionSkip | null
+  skip: PromotionSkipReason | null
 }
 
 export type AdminOmnibusPromotionsResponse = {

@@ -375,22 +375,6 @@
           "enumItems": [],
           "mappedType": "text"
         },
-        "code": {
-          "name": "code",
-          "type": "text",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "enumItems": [],
-          "mappedType": "text"
-        },
         "product_id": {
           "name": "product_id",
           "type": "text",
@@ -593,6 +577,15 @@
           "primary": false,
           "unique": false,
           "expression": "CREATE INDEX IF NOT EXISTS \"IDX_omnibus_promotion_entry_promotion\" ON \"omnibus_promotion_entry\" (\"promotion_id\") WHERE deleted_at IS NULL"
+        },
+        {
+          "keyName": "IDX_omnibus_promotion_entry_campaign",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "CREATE INDEX IF NOT EXISTS \"IDX_omnibus_promotion_entry_campaign\" ON \"omnibus_promotion_entry\" (\"campaign_id\") WHERE deleted_at IS NULL"
         },
         {
           "keyName": "omnibus_promotion_entry_pkey",

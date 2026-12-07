@@ -1,10 +1,11 @@
-import { Container, Heading, StatusBadge, Table, Text } from "@medusajs/ui"
+import { Container, Heading, StatusBadge, Table, Text, Tooltip } from "@medusajs/ui"
 
 import { formatDateTime } from "./format"
 import type { Promotion, PromotionSkip, PromotionsResponse } from "./types"
 import { useAdminGet } from "./use-admin-get"
 
 const SKIP_LABELS: Record<PromotionSkip, string> = {
+  inactive: "Is not active",
   code: "Its code is not in promotionCodes",
   buyget: "Buy X get Y depends on the cart",
   shipping: "Discounts shipping, not products",
@@ -24,12 +25,18 @@ function runsOf(promotion: Promotion): string {
 
 function PromotionState({ promotion, enabled }: { promotion: Promotion; enabled: boolean }) {
   if (promotion.skip) return <StatusBadge color="grey">Left out</StatusBadge>
-  if (enabled) return <StatusBadge color="green">Recorded</StatusBadge>
-  return <StatusBadge color="orange">Would count</StatusBadge>
+  if (!enabled) return <StatusBadge color="orange">Would count</StatusBadge>
+  if (promotion.recorded) return <StatusBadge color="green">Recorded</StatusBadge>
+  return (
+    <Tooltip content="Its campaign ended, it matches no product, or it waits for the next sync.">
+      <StatusBadge color="grey">No rows</StatusBadge>
+    </Tooltip>
+  )
 }
 
 function Summary({ data }: { data: PromotionsResponse }) {
   const counted = data.promotions.filter((promotion) => promotion.skip === null).length
+  const recorded = data.promotions.filter((promotion) => promotion.recorded).length
   if (!data.enabled) {
     return counted > 0 ? (
       <Text size="small" className="px-6 py-4 text-ui-fg-error">
@@ -45,7 +52,7 @@ function Summary({ data }: { data: PromotionsResponse }) {
   }
   return (
     <Text size="small" className="px-6 py-4">
-      {counted} of {data.promotions.length} active{" "}
+      {recorded} of {data.promotions.length} active{" "}
       {data.promotions.length === 1 ? "promotion is" : "promotions are"} recorded in the price
       history.
     </Text>

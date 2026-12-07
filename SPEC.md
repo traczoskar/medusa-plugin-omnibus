@@ -153,7 +153,8 @@ reference whenever it does.
 
 ## Promotions
 
-Applies only with `promotions: true`.
+Applies only with `promotions: true`. With the option off no promotion
+counts, so a sync ends the open promotion rows it touches.
 
 - **Promotion row**: a discount of one promotion on one product over a
   half-open interval, with its type (`percentage` or `fixed`), value and
@@ -186,6 +187,8 @@ Applies only with `promotions: true`.
 | P8 | A promotion set to `inactive` *(integration)* | its open rows end; the catalog price applies again |
 | P9 | A fixed amount in USD | the EUR price is unchanged |
 | P10 | A promotion for a customer group *(integration)* | left out, with reason `cart_rules` |
+| P11 | An order that uses up a campaign budget *(integration)* | on `order.placed`, the promotion's rows end |
+| P12 | Option `promotions` turned off *(integration)* | the full sync ends every open row; turned on again, it opens them again |
 
 ## Invariants
 
