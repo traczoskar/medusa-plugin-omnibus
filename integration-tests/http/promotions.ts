@@ -280,13 +280,15 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
     ])
   })
 
-  it("P11: an order that uses up a campaign budget ends the rows of the campaign's promotions", async () => {
+  it("P11: an order that uses up a campaign budget ends the rows of every promotion of the campaign", async () => {
     const { productId, variantIds } = await createProduct()
     const variantId = variantIds[0]!
     await seedHistory(container, variantId, [[100, daysAgo(60), null]])
     const headers = await adminHeaders()
+    // A private code the history leaves out spends the budget in the order.
     const promotionId = await createPromotion(headers, {
-      code: "ONCE25",
+      code: "PRIVATE25",
+      is_automatic: false,
       value: 25,
       target_rules: [productRule(productId)],
       usage_limit: 1,
@@ -297,7 +299,7 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
       { relations: ["campaign", "campaign.budget"] }
     )
     const campaignId = promotion!.campaign!.id
-    // Another promotion of the same campaign, not in the order.
+    // An automatic promotion of the same campaign, not in the order.
     await createPromotion(headers, {
       code: "SIBLING5",
       type: "fixed",
@@ -305,12 +307,12 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
       target_rules: [productRule(productId)],
       campaign_id: campaignId,
     })
-    await waitFor(() => promotionRows(productId), (found) => found.length === 2)
+    await waitFor(() => promotionRows(productId), (found) => found.length === 1)
 
     // Completing a cart counts the use without a promotion event.
     await promotions.updateCampaigns({ id: campaignId, budget: { used: 1 } })
     await settle()
-    expect((await promotionRows(productId)).filter(isOpen)).toHaveLength(2)
+    expect((await promotionRows(productId)).filter(isOpen)).toHaveLength(1)
 
     const order = await container.resolve<IOrderModuleService>(Modules.ORDER).createOrders({
       currency_code: "eur",
@@ -321,7 +323,7 @@ export function promotionTests({ api }: MedusaSuiteOptions, shop: Shop) {
           unit_price: 100,
           variant_id: variantId,
           product_id: productId,
-          adjustments: [{ code: "ONCE25", amount: 25, promotion_id: promotionId }],
+          adjustments: [{ code: "PRIVATE25", amount: 25, promotion_id: promotionId }],
         },
       ],
     })

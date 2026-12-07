@@ -44,16 +44,16 @@ type Context = { omnibus: OmnibusModuleService; query: Query }
 
 /**
  * Promotions of the input that sync as a whole: those named, and those of
- * the campaigns, from the catalog with `settings` and from the rows.
+ * the campaigns, from the rows and, when promotions are on, the catalog.
  */
 async function wholePromotionIds(
   input: RecordPromotionHistoryInput,
-  settings: PromotionSettings | null,
+  enabled: boolean,
   { omnibus, query }: Context
 ) {
   const ids = new Set(input.promotion_ids ?? [])
   if (input.campaign_ids?.length) {
-    if (settings) {
+    if (enabled) {
       for (const id of await listCampaignPromotionIds(query, input.campaign_ids)) ids.add(id)
     }
     for (const id of await omnibus.listPromotionIdsOfCampaigns(input.campaign_ids)) ids.add(id)
@@ -138,7 +138,7 @@ export const recordPromotionHistoryStep = createStep(
       ? promotionSettings(options.promotionCodes, await loadTaxInclusiveCurrencies(context.query))
       : null
 
-    const whole = await wholePromotionIds(input, settings, context)
+    const whole = await wholePromotionIds(input, options.promotions, context)
     const productIds = [...new Set(input.product_ids ?? [])].sort()
     const forProducts = productIds.length
       ? await productPromotionIds(productIds, settings, context)

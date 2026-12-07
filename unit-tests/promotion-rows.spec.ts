@@ -6,7 +6,9 @@ import {
 } from "../src/lib/promotion-scopes"
 import {
   desiredPromotionRows,
+  campaignBudgetUsedUp,
   promotionDecision,
+  promotionLimitUsedUp,
   promotionSettings,
   type CatalogPromotion,
   type PromotionProduct,
@@ -239,6 +241,21 @@ describe("promotionDecision", () => {
       recorded: false,
       reason: "buyget",
     })
+  })
+})
+
+describe("used-up checks", () => {
+  const budget = (type: string, limit: number | null, used: number) =>
+    promotion({ campaign: { id: "camp_1", starts_at: null, ends_at: null, budget: { type, limit, used } } })
+
+  it("tells the promotion's own limit from its campaign's budget", () => {
+    expect(promotionLimitUsedUp(promotion({ limit: 2, used: 2 }))).toBe(true)
+    expect(promotionLimitUsedUp(promotion({ limit: 2, used: 1 }))).toBe(false)
+    expect(campaignBudgetUsedUp(promotion({ limit: 2, used: 2 }))).toBe(false)
+    expect(campaignBudgetUsedUp(budget("usage", 3, 3))).toBe(true)
+    expect(campaignBudgetUsedUp(budget("spend", 100, 99.5))).toBe(false)
+    expect(campaignBudgetUsedUp(budget("use_by_attribute", 1, 1))).toBe(false)
+    expect(campaignBudgetUsedUp(budget("usage", null, 10))).toBe(false)
   })
 })
 

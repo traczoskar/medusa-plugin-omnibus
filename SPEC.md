@@ -187,7 +187,7 @@ counts, so a sync ends the open promotion rows it touches.
 | P8 | A promotion set to `inactive` *(integration)* | its open rows end; the catalog price applies again |
 | P9 | A fixed amount in USD | the EUR price is unchanged |
 | P10 | A promotion for a customer group *(integration)* | left out, with reason `cart_rules` |
-| P11 | An order that uses up the campaign budget of two promotions *(integration)* | on `order.placed`, the rows of both promotions end |
+| P11 | An order with a private code spends the budget of a campaign that also has an automatic promotion *(integration)* | on `order.placed`, the automatic promotion's rows end |
 | P12 | Option `promotions` turned off *(integration)* | the full sync ends every open row; turned on again, it opens them again |
 
 ## Invariants

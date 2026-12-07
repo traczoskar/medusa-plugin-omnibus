@@ -311,22 +311,31 @@ function promotionKind(promotion: CatalogPromotion, settings: PromotionSettings)
   }
 }
 
-/** Whether the campaign budget counts per customer (`use_by_attribute`, `spend_by_attribute`). */
+/** Whether the campaign budget counts per customer. */
 function isPerCustomerBudget(promotion: CatalogPromotion): boolean {
-  return promotion.campaign?.budget?.type.endsWith("_by_attribute") ?? false
+  const type = promotion.campaign?.budget?.type
+  return type === "use_by_attribute" || type === "spend_by_attribute"
+}
+
+/** Whether the promotion's own usage limit is reached. */
+export function promotionLimitUsedUp(promotion: CatalogPromotion): boolean {
+  return promotion.limit !== null && (promotion.used ?? 0) >= promotion.limit
 }
 
 /**
- * Whether a promotion can still be used: its own limit and its campaign's
- * spend or usage budget are not used up.
+ * Whether its campaign's spend or usage budget is used up. Medusa counts
+ * that budget for every promotion of the campaign, so it ends them all.
  */
-function promotionHasBudget(promotion: CatalogPromotion): boolean {
-  if (promotion.limit !== null && (promotion.used ?? 0) >= promotion.limit) return false
+export function campaignBudgetUsedUp(promotion: CatalogPromotion): boolean {
   const budget = promotion.campaign?.budget
-  if (budget && (budget.type === "spend" || budget.type === "usage") && budget.limit !== null) {
-    return (budget.used ?? 0) < budget.limit
+  if (!budget || (budget.type !== "spend" && budget.type !== "usage") || budget.limit === null) {
+    return false
   }
-  return true
+  return (budget.used ?? 0) >= budget.limit
+}
+
+function promotionHasBudget(promotion: CatalogPromotion): boolean {
+  return !promotionLimitUsedUp(promotion) && !campaignBudgetUsedUp(promotion)
 }
 
 /** The interval a promotion applies in: its campaign's dates, otherwise from the sync on. */
